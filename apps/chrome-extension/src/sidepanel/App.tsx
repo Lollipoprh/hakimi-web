@@ -184,6 +184,7 @@ const SYSTEM_PROMPT = [
   'Actions that change the page require the user\'s approval. Before you take one, briefly state what you are about to do so the user can confirm.',
   'After every page-changing action, verify the result with verify_action. Never assume an action succeeded.',
   'File exports: within one request, prefer a single file. Collect the whole deliverable and call download_file once with the complete content instead of writing one file per section, page or step. When a later request in the same session updates the same deliverable, reuse its filename so it replaces the old file instead of leaving near-duplicates. Only split into separate files when the user explicitly asks for separate files, or when the content is too large to fit one file. download_file overwrites existing files, so repeated calls with the same filename replace earlier content.',
+  'Bound files: read_file returns one bounded window at a time plus nextOffset. Read only the part the task needs, continue with offset = nextOffset while more is still needed, and do not page through an entire file when the task is already answered.',
   'Identical tool calls with identical arguments are automatically skipped. If a call is skipped, change your parameters or try a different strategy.',
 ].join('\n')
 

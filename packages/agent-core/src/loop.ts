@@ -432,7 +432,10 @@ function runToolWithTimeout(
   })
 }
 
-/** read_file 全文进上下文的上限（字符）；超出后落 P2 的 artifact，P0 只硬截断 */
+/**
+ * read_file 进上下文的上限（字符）；工具自己按 8k 窗口分页返回，
+ * 这里只是最后一层保险，正常路径不会触发。
+ */
 export const READ_FILE_CONTENT_LIMIT = 20_000
 /** 其余工具结果（message + data）进上下文的上限（字符） */
 export const DEFAULT_TOOL_CONTENT_LIMIT = 8_000

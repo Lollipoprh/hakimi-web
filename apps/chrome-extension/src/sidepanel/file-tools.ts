@@ -5,6 +5,7 @@
 // - 读取是只读工具，不弹确认；写入是副作用工具，走 requiresConfirmation 流程。
 // - 绑定时已获用户授权，读写不再重复校验权限；句柄失效（文件被移动/删除）时直接报错。
 // - read_file/write_file 只处理纯文本；Word/Excel 由 office-tools.ts 读取，read_file 只负责分流提示。
+// - read_file 按字节窗口分页返回，模型用 nextOffset 自己决定继续读哪一段，不把整文件塞进上下文。
 
 import type { AgentTool, JsonSchema, ToolResult } from 'agent-core'
 import {
@@ -70,6 +71,12 @@ const EMPTY_PARAMS: JsonSchema = {
   properties: {},
   additionalProperties: false,
 }
+
+/** read_file 单次返回的字符窗口：默认 8k，硬上限 12k；20k 仍由 buildToolContent 兜底 */
+export const DEFAULT_TEXT_WINDOW_CHARS = 8_000
+export const MAX_TEXT_WINDOW_CHARS = 12_000
+/** UTF-8 单字符最多 4 字节，字符窗口按这个上界换算字节预算 */
+const MAX_UTF8_BYTES_PER_CHAR = 4
 
 function getExtension(name: string): string {
   const dot = name.lastIndexOf('.')
@@ -400,6 +407,69 @@ function getSavedFileName(downloadId: number): Promise<string | null> {
   })
 }
 
+interface TextWindow {
+  content: string
+  startOffset: number
+  endOffset: number
+  nextOffset: number | null
+}
+
+/**
+ * 把字节窗口的末尾裁到完整的 UTF-8 字符边界。
+ *
+ * TextDecoder 对切在多字节字符中间的尾巴会补一个或几个 U+FFFD；若直接把它们
+ * 留给模型，下一页的偏移还会因为“重编码长度”算错而落到半个字符上。
+ */
+function trimIncompleteUtf8Tail(bytes: Uint8Array): number {
+  let index = bytes.length - 1
+  while (index >= 0 && (bytes[index]! & 0xc0) === 0x80) index -= 1
+  if (index < 0) return 0
+  const lead = bytes[index]!
+  const expected = lead >= 0xf0 ? 4 : lead >= 0xe0 ? 3 : lead >= 0xc0 ? 2 : 1
+  return index + expected <= bytes.length ? bytes.length : index
+}
+
+/**
+ * 按字节窗口读取文本文件，不把整文件读进内存。
+ *
+ * 偏移量是**字节**偏移：`File.slice` 只能按字节切，要按字符偏移就得先解码全文，
+ * 大文件会一次性进内存。模型只需要把返回的 `nextOffset` 原样回传，所以字节语义
+ * 对调用方是透明的。
+ */
+async function readTextWindow(
+  file: File,
+  requestedOffset: number,
+  maxChars: number,
+): Promise<TextWindow> {
+  const finiteOffset = Number.isFinite(requestedOffset) ? requestedOffset : 0
+  const startOffset = Math.min(Math.max(0, Math.floor(finiteOffset)), file.size)
+  if (startOffset >= file.size) {
+    return { content: '', startOffset, endOffset: file.size, nextOffset: null }
+  }
+
+  // 4 字节/字符的上界保证窗口里至少有 maxChars 个完整字符；多读 4 字节用于判断
+  // 末尾是否切在多字节字符中间。
+  const byteBudget = Math.min(file.size - startOffset, maxChars * MAX_UTF8_BYTES_PER_CHAR + 4)
+  const raw = new Uint8Array(await file.slice(startOffset, startOffset + byteBudget).arrayBuffer())
+  const completeEnd = trimIncompleteUtf8Tail(raw)
+  // 起点落在字符中间、且整个窗口里没有新的字符起始字节时 trim 返回 0；
+  // 退回整窗口按替换字符解码，避免返回空内容后偏移原地打转（死循环）。
+  const decodableEnd = completeEnd === 0 ? raw.length : completeEnd
+  const text = new TextDecoder('utf-8').decode(raw.subarray(0, decodableEnd))
+  // 按码点切，不能用 slice：slice 按 UTF-16 码元切，会把 emoji 的代理对劈成两半，
+  // 半截代理对重新编码会变成 U+FFFD，下一页的偏移就落到字符中间了。
+  const content = text.length > maxChars ? Array.from(text).slice(0, maxChars).join('') : text
+  // content 一定是合法 UTF-8 前缀，用重新编码的字节数回推真实消费量；
+  // 即使文件里混有非法字节，偏移也只会小幅漂移，不会倒退。
+  const endOffset = Math.min(startOffset + new TextEncoder().encode(content).length, file.size)
+  return {
+    content,
+    startOffset,
+    endOffset,
+    nextOffset: endOffset < file.size ? endOffset : null,
+  }
+}
+
 /** 创建当前会话的文件读写工具集合，在 Side Panel 的 agent loop 中注册 */
 export function createFileTools(sessionId: string): AgentTool[] {
   return [
@@ -433,13 +503,25 @@ export function createFileTools(sessionId: string): AgentTool[] {
     {
       name: 'read_file',
       description:
-        'Read the text content of a bound local plain-text file by its file name. Use list_bound_files first to get available file names. Only plain-text files (.txt, .md, .json, .csv, code files, etc.) are supported. For Word/Excel files, call read_office_outline first and then read_office_content instead. PDF and RTF are not supported.',
+        'Read a bounded window of a bound local plain-text file. The whole file is never returned: each call returns at most max_chars characters starting at offset (a byte offset; omit it to start at the beginning), and nextOffset tells you where to continue. Read one small window first, continue with offset = nextOffset only while you still need more, and stop as soon as you have what the task needs. Use list_bound_files first to get available file names and sizes. Only plain-text files (.txt, .md, .json, .csv, code files, etc.) are supported. For Word/Excel files, call read_office_outline first and then read_office_content instead. PDF and RTF are not supported.',
       parameters: {
         type: 'object',
         properties: {
           file_name: {
             type: 'string',
             description: 'The name of the bound file, from list_bound_files',
+          },
+          offset: {
+            type: 'integer',
+            minimum: 0,
+            description:
+              'Byte offset to start at; omit for the start of the file. Pass the nextOffset returned by the previous read_file call to continue.',
+          },
+          max_chars: {
+            type: 'integer',
+            minimum: 1,
+            maximum: MAX_TEXT_WINDOW_CHARS,
+            description: `Maximum characters to return (default ${DEFAULT_TEXT_WINDOW_CHARS})`,
           },
         },
         required: ['file_name'],
@@ -455,11 +537,28 @@ export function createFileTools(sessionId: string): AgentTool[] {
         if (binaryResult) return binaryResult
         if (!isTextFile(file.name)) return rejectNonTextFile(file, '读取')
 
-        const content = await file.text()
+        const requestedOffset = typeof args.offset === 'number' ? args.offset : 0
+        const requestedChars =
+          typeof args.max_chars === 'number' && Number.isFinite(args.max_chars)
+            ? args.max_chars
+            : DEFAULT_TEXT_WINDOW_CHARS
+        const maxChars = Math.min(MAX_TEXT_WINDOW_CHARS, Math.max(1, Math.floor(requestedChars)))
+        const window = await readTextWindow(file, requestedOffset, maxChars)
+        const atEnd = window.nextOffset === null
+
         return {
           ok: true,
-          data: { name: file.name, size: file.size, content },
-          message: `已读取文件「${file.name}」，共 ${file.size} 字节`,
+          data: {
+            name: file.name,
+            size: file.size,
+            offset: window.startOffset,
+            endOffset: window.endOffset,
+            content: window.content,
+            ...(atEnd ? {} : { truncated: true, nextOffset: window.nextOffset }),
+          },
+          message: atEnd
+            ? `已读取文件「${file.name}」第 ${window.startOffset}–${window.endOffset} 字节（共 ${file.size} 字节），已到文末`
+            : `已读取文件「${file.name}」第 ${window.startOffset}–${window.endOffset} 字节（共 ${file.size} 字节）；用 offset = ${window.nextOffset} 继续读取后续内容`,
         }
       },
     },
