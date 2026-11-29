@@ -61,3 +61,11 @@ export async function parseCachedOffice(input: ParseCachedOfficeInput): Promise<
     if (inFlight.get(key) === promise) inFlight.delete(key)
   }
 }
+
+/** 写入成功后清掉该文件的解析缓存，避免预览继续显示旧内容 */
+export function clearOfficeCache(sessionId: string, name: string): void {
+  const prefix = `${sessionId}::${name}::`
+  for (const key of [...cache.keys()]) {
+    if (key.startsWith(prefix)) cache.delete(key)
+  }
+}

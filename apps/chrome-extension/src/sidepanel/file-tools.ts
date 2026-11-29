@@ -118,6 +118,10 @@ export function mimeForDownload(name: string): string {
       return 'text/javascript'
     case '.svg':
       return 'image/svg+xml'
+    case '.docx':
+      return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+    case '.xlsx':
+      return 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
     default:
       // .log / .yml / .py / .ts / 无扩展名……：让 Chrome 原样保留文件名
       return 'application/octet-stream'
@@ -295,11 +299,15 @@ function sanitizeStem(text: string): string {
 
 /**
  * 决定最终写盘的文件名：
- * - 没写扩展名时补 `.md` —— 模型导出文本时最常要的就是 Markdown；
+ * - 没写扩展名时补 `defaultExtension`（文本默认 `.md`，Office 写工具传 `.docx` / `.xlsx`）；
  * - 通用名（“下载”/“export”…）换成会话标题，避免下载目录里堆满“下载.md”。
  * 返回 null 表示文件名不可用。
  */
-export function resolveDownloadName(raw: string, sessionTitle?: string): string | null {
+export function resolveDownloadName(
+  raw: string,
+  sessionTitle?: string,
+  defaultExtension = '.md',
+): string | null {
   const sanitized = sanitizeDownloadName(raw)
   if (!sanitized) return null
 
@@ -316,7 +324,7 @@ export function resolveDownloadName(raw: string, sessionTitle?: string): string 
       ? title
       : stem || title || 'export'
 
-  return `${directory}${nextStem}${extension || '.md'}`
+  return `${directory}${nextStem}${extension || defaultExtension}`
 }
 
 /** 把文本编码成 data URL；用 data URL 而不是 blob URL，避免下载期间 object URL 被回收 */
@@ -333,7 +341,15 @@ function textToDataUrl(text: string, mime: string): { url: string; byteLength: n
 }
 
 /** 本工具发起的下载：等待 onDeterminingFilename 给它们改名 */
-const pendingDownloads: Array<{ url: string; filename: string }> = []
+type DownloadConflictAction = 'uniquify' | 'overwrite'
+
+interface PendingDownload {
+  url: string
+  filename: string
+  conflictAction: DownloadConflictAction
+}
+
+const pendingDownloads: PendingDownload[] = []
 let downloadNameListenerReady = false
 
 /**
@@ -356,14 +372,18 @@ function ensureDownloadNameListener(): void {
       return
     }
     const [entry] = pendingDownloads.splice(index, 1)
-    suggest({ filename: entry.filename, conflictAction: 'overwrite' })
+    suggest({ filename: entry.filename, conflictAction: entry.conflictAction })
   })
 }
 
 /** 通过 chrome.downloads 写文件，无需用户手势 */
-function startDownload(url: string, filename: string): Promise<number> {
+function startDownload(
+  url: string,
+  filename: string,
+  conflictAction: DownloadConflictAction,
+): Promise<number> {
   ensureDownloadNameListener()
-  const entry = { url, filename }
+  const entry = { url, filename, conflictAction }
   pendingDownloads.push(entry)
   // 监听器没触发（或下载直接失败）时清掉，避免长 data URL 长期占内存
   window.setTimeout(() => {
@@ -372,7 +392,7 @@ function startDownload(url: string, filename: string): Promise<number> {
   }, 30_000)
   return new Promise((resolve, reject) => {
     chrome.downloads.download(
-      { url, filename, conflictAction: 'overwrite', saveAs: false },
+      { url, filename, conflictAction, saveAs: false },
       (downloadId) => {
         if (chrome.runtime.lastError || typeof downloadId !== 'number') {
           reject(new Error(chrome.runtime.lastError?.message ?? '下载任务创建失败'))
@@ -405,6 +425,78 @@ function getSavedFileName(downloadId: number): Promise<string | null> {
       resolve(parts[parts.length - 1] || null)
     })
   })
+}
+
+const MAX_DATA_URL_FALLBACK_BYTES = 8 * 1024 * 1024
+
+function bytesToDataUrl(bytes: Uint8Array, mime: string): string {
+  let binary = ''
+  for (let index = 0; index < bytes.length; index += 1) {
+    binary += String.fromCharCode(bytes[index]!)
+  }
+  return `data:${mime};base64,${btoa(binary)}`
+}
+
+/** 下载完成后回收 blob URL，避免长期占用文件句柄 */
+const pendingObjectUrls = new Map<number, string>()
+let objectUrlCleanupReady = false
+
+function trackObjectUrl(downloadId: number, url: string): void {
+  if (!objectUrlCleanupReady) {
+    objectUrlCleanupReady = true
+    chrome.downloads.onChanged.addListener((delta) => {
+      if (!delta.id || !delta.state) return
+      const objectUrl = pendingObjectUrls.get(delta.id)
+      if (!objectUrl) return
+      if (delta.state.current === 'complete' || delta.state.current === 'interrupted') {
+        URL.revokeObjectURL(objectUrl)
+        pendingObjectUrls.delete(delta.id)
+      }
+    })
+  }
+  pendingObjectUrls.set(downloadId, url)
+}
+
+export interface DownloadedBytes {
+  downloadId: number
+  /** Chrome 实际写下的文件名（可能被下载管理器改写） */
+  filename: string
+  bytes: number
+}
+
+/**
+ * 把二进制内容保存到下载目录。
+ *
+ * 优先用 Blob + object URL：data URL 在二进制上要 base64，体积会膨胀 33%，
+ * 大文件还会撞到 URL 长度上限。只有 Blob 路径失败且内容不大时才退回 data URL。
+ */
+export async function downloadBytes(
+  filename: string,
+  bytes: Uint8Array,
+  mime: string,
+  conflictAction: DownloadConflictAction = 'uniquify',
+): Promise<DownloadedBytes> {
+  let objectUrl: string | null = null
+  try {
+    const copy = new Uint8Array(bytes.byteLength)
+    copy.set(bytes)
+    const blob = new Blob([copy.buffer], { type: mime })
+    objectUrl = URL.createObjectURL(blob)
+    const downloadId = await startDownload(objectUrl, filename, conflictAction)
+    trackObjectUrl(downloadId, objectUrl)
+    const savedName = (await getSavedFileName(downloadId)) ?? filename
+    return { downloadId, filename: savedName, bytes: bytes.byteLength }
+  } catch (error) {
+    if (objectUrl) URL.revokeObjectURL(objectUrl)
+    if (bytes.byteLength > MAX_DATA_URL_FALLBACK_BYTES) throw error
+    const downloadId = await startDownload(
+      bytesToDataUrl(bytes, mime),
+      filename,
+      conflictAction,
+    )
+    const savedName = (await getSavedFileName(downloadId)) ?? filename
+    return { downloadId, filename: savedName, bytes: bytes.byteLength }
+  }
 }
 
 interface TextWindow {
@@ -587,6 +679,8 @@ export function createFileTools(sessionId: string): AgentTool[] {
         additionalProperties: false,
       },
       requiresConfirmation: true,
+      alwaysConfirm: true,
+      requiresFileWritePermission: true,
       async execute(args): Promise<ToolResult> {
         const content = String(args.content)
         const mode = args.mode === 'append' ? 'append' : 'overwrite'
@@ -667,7 +761,7 @@ export function createFileTools(sessionId: string): AgentTool[] {
 
         try {
           const { url, byteLength } = textToDataUrl(content, mimeForDownload(safeName))
-          const downloadId = await startDownload(url, safeName)
+          const downloadId = await startDownload(url, safeName, 'overwrite')
           // Chrome（或别的下载管理器扩展）可能改写文件名，以磁盘上的实际名字为准
           const savedName = (await getSavedFileName(downloadId)) ?? safeName
           // 只在会话里记一条元数据；文件本体已经在下载目录，不重复存

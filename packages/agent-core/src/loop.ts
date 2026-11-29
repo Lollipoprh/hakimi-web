@@ -21,6 +21,7 @@ import type {
   AgentToolEvent,
   AgentToolLog,
   ConfirmationRequest,
+  ConfirmationResult,
   StopReason,
   ToolErrorCode,
   ToolResult,
@@ -62,10 +63,11 @@ export interface AgentRunOptions {
   onToolEvent?: (event: AgentToolEvent) => void
   onLog?: (log: AgentToolLog) => void
   /**
-   * 副作用动作执行前询问宿主是否允许。返回 true=执行，false=拒绝。
+   * 副作用动作执行前询问宿主是否允许。返回 true=执行，false=拒绝；
+   * 返回对象时可附带保存方式 choice，loop 会注入工具 context。
    * 回调内的 signal 与外层 signal 共用；abort 时应抛出，让 loop 取消等待。
    */
-  onConfirmationRequest?: (request: ConfirmationRequest) => Promise<boolean>
+  onConfirmationRequest?: (request: ConfirmationRequest) => Promise<ConfirmationResult>
   /** 每轮结束后（模型已返回 + 所有工具已执行）触发，宿主可持久化检查点 */
   onCheckpoint?: (messages: ChatMessage[], rounds: number, taskId: string) => void
 }
@@ -203,7 +205,7 @@ interface ExecuteToolParams {
   toolTimeoutMs: number
   executedSignatures: Set<string>
   onToolEvent?: (event: AgentToolEvent) => void
-  onConfirmationRequest?: (request: ConfirmationRequest) => Promise<boolean>
+  onConfirmationRequest?: (request: ConfirmationRequest) => Promise<ConfirmationResult>
 }
 
 interface ExecutedToolCall {
@@ -286,6 +288,7 @@ async function executeToolCall(params: ExecuteToolParams): Promise<ExecutedToolC
   }
 
   // 5. 副作用动作确认：没有 onConfirmationRequest 时默认允许，保持向后兼容
+  let confirmationChoice: string | undefined
   if (tool.requiresConfirmation) {
     onToolEvent?.({
       id: call.id,
@@ -300,15 +303,24 @@ async function executeToolCall(params: ExecuteToolParams): Promise<ExecutedToolC
       return fail('cancelled', '任务已取消，调用未执行')
     }
 
-    let allowed: boolean
+    let allowed = true
     try {
-      allowed = await params.onConfirmationRequest?.({
+      const decision = (await params.onConfirmationRequest?.({
         toolName,
         args: validation.value,
         argsPreview,
         tabId: params.tabId,
         signal: params.signal,
-      }) ?? true
+        forceConfirm: shouldForceConfirm(tool, validation.value),
+        ...(tool.confirmationChoices ? { choices: tool.confirmationChoices } : {}),
+        ...(tool.requiresFileWritePermission ? { requiresFileWritePermission: true } : {}),
+      })) ?? true
+      if (typeof decision === 'boolean') {
+        allowed = decision
+      } else {
+        allowed = decision.allowed
+        confirmationChoice = decision.choice
+      }
     } catch (error) {
       const aborted =
         params.signal?.aborted ||
@@ -348,7 +360,11 @@ async function executeToolCall(params: ExecuteToolParams): Promise<ExecutedToolC
     result = await runToolWithTimeout(
       tool,
       validation.value,
-      { taskId, round },
+      {
+        taskId,
+        round,
+        ...(confirmationChoice ? { confirmationChoice } : {}),
+      },
       toolTimeoutMs,
       params.signal,
     )
@@ -396,6 +412,11 @@ async function executeToolCall(params: ExecuteToolParams): Promise<ExecutedToolC
 
 class ToolTimeoutError extends Error {}
 class ToolCancelledError extends Error {}
+
+function shouldForceConfirm(tool: AgentTool, args: Record<string, unknown>): boolean {
+  if (typeof tool.alwaysConfirm === 'function') return tool.alwaysConfirm(args)
+  return tool.alwaysConfirm === true
+}
 
 function runToolWithTimeout(
   tool: AgentTool,

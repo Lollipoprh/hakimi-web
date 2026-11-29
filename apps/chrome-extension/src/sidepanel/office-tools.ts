@@ -34,6 +34,7 @@ export interface LoadedOfficeFile {
   file: File
   bytes: Uint8Array
   format: OfficeFormat
+  handle: FileSystemFileHandle
 }
 
 function formatMb(bytes: number): string {
@@ -154,7 +155,7 @@ export async function loadBoundOfficeFile(
         message: `文件「${fileName}」实际为 ${format}，大小 ${formatMb(file.size)}，超过该格式上限 ${formatMb(sizeLimit)}`,
       }
     }
-    return { file, bytes, format }
+    return { file, bytes, format, handle }
   } catch (error) {
     return mapOfficeError(fileName, error)
   }

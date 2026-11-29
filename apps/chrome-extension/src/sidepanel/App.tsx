@@ -22,11 +22,13 @@ import {
   runAgentLoop,
   type AgentToolEvent,
   type ConfirmationRequest,
+  type ConfirmationResult,
   type StopReason,
 } from 'agent-core'
 import { createBrowserTools } from 'browser-tools'
 import { createFileTools } from './file-tools'
 import { createOfficeTools } from './office-tools'
+import { createOfficeWriteTools } from './office-write-tools'
 import {
   addSessionUsage,
   appendSessionMessage,
@@ -126,6 +128,7 @@ import {
   bindFileHandle,
   deleteSessionFiles,
   listBoundFiles,
+  requestWritePermission,
   unbindFile,
   type BoundFileMeta,
 } from '../shared/file-handle-store'
@@ -185,6 +188,7 @@ const SYSTEM_PROMPT = [
   'After every page-changing action, verify the result with verify_action. Never assume an action succeeded.',
   'File exports: within one request, prefer a single file. Collect the whole deliverable and call download_file once with the complete content instead of writing one file per section, page or step. When a later request in the same session updates the same deliverable, reuse its filename so it replaces the old file instead of leaving near-duplicates. Only split into separate files when the user explicitly asks for separate files, or when the content is too large to fit one file. download_file overwrites existing files, so repeated calls with the same filename replace earlier content.',
   'Bound files: read_file returns one bounded window at a time plus nextOffset. Read only the part the task needs, continue with offset = nextOffset while more is still needed, and do not page through an entire file when the task is already answered.',
+  'Document creation: use create_docx with markdown for Word files, create_xlsx with sheet rows for spreadsheets. Document editing: use edit_docx for text/paragraph/table-cell changes and edit_xlsx for cell values or appended rows on files the user has bound. The user chooses whether to overwrite the original or save a new file when confirming; do not ask them in chat. If the user asks to undo an overwrite in this session, call undo_document_edit. .doc/.xls can only be read — do not offer to convert them; tell the user to save a modern copy in Word/WPS first. Never claim a document was written unless the tool returned ok; report warnings such as formatting-collapsed.',
   'Identical tool calls with identical arguments are automatically skipped. If a call is skipped, change your parameters or try a different strategy.',
 ].join('\n')
 
@@ -251,6 +255,8 @@ export default function App() {
   const [focusedRunId, setFocusedRunId] = useState<string | null>(null)
   // 正在预览的已绑定文件；非 null 时打开预览对话框
   const [previewFile, setPreviewFile] = useState<BoundFileMeta | null>(null)
+  // 预览里发起「撤销上次覆盖」的目标文件；非 null 时打开确认对话框
+  const [undoTarget, setUndoTarget] = useState<BoundFileMeta | null>(null)
   // 命令面板
   const [paletteOpen, setPaletteOpen] = useState(false)
 
@@ -309,7 +315,7 @@ export default function App() {
   const abortRef = useRef<AbortController | null>(null)
   const bottomRef = useRef<HTMLDivElement | null>(null)
   const composerRef = useRef<HTMLTextAreaElement | null>(null)
-  const confirmResolverRef = useRef<((allowed: boolean) => void) | null>(null)
+  const confirmResolverRef = useRef<((result: ConfirmationResult) => void) | null>(null)
   // 当前活动标签页：发送任务时同步读取，用于绑定目标页并申请站点权限
   const activeTabRef = useRef<{ id?: number; url?: string } | null>(null)
   // 同一份数据的可渲染副本：状态条上的「当前页面」胶囊需要随切页更新
@@ -649,17 +655,94 @@ export default function App() {
     [generating, activeSessionId, sessions, t, refreshSessions, refreshSessionTasks],
   )
 
-  const handleConfirmAction = useCallback(() => {
-    confirmResolverRef.current?.(true)
+  const resolveConfirmation = useCallback((allowed: boolean, choice?: string) => {
+    const resolver = confirmResolverRef.current
     confirmResolverRef.current = null
     setPendingConfirmation(null)
+    if (!resolver) return
+    resolver(choice === undefined ? allowed : { allowed, choice })
   }, [])
 
+  const handleConfirmChoice = useCallback(
+    async (choice?: string) => {
+      const request = pendingConfirmation
+      if (!request) return
+      const requiresWrite =
+        request.requiresFileWritePermission === true &&
+        !(request.choices && choice === 'save_as')
+
+      if (requiresWrite) {
+        const fileName = typeof request.args.file_name === 'string' ? request.args.file_name : ''
+        if (!activeSessionId || !fileName) {
+          setBanner(t('sidepanel.writePermissionMissing'))
+          resolveConfirmation(false)
+          return
+        }
+        // 必须在点击的同步链路里发起权限申请，前面不要插入其他 await
+        const state = await requestWritePermission(activeSessionId, fileName)
+        if (state === 'granted') {
+          resolveConfirmation(true, choice)
+          return
+        }
+        if (state === 'prompt') {
+          // 激活失效：保留确认条，让用户再点一次即可
+          setBanner(t('sidepanel.writePermissionRetry'))
+          return
+        }
+        setBanner(
+          state === 'denied'
+            ? t('sidepanel.writePermissionDenied')
+            : t('sidepanel.writePermissionMissing'),
+        )
+        resolveConfirmation(false)
+        return
+      }
+      resolveConfirmation(true, choice)
+    },
+    [activeSessionId, pendingConfirmation, resolveConfirmation, t],
+  )
+
+  const handleConfirmAction = useCallback(() => {
+    void handleConfirmChoice()
+  }, [handleConfirmChoice])
+
   const handleDenyAction = useCallback(() => {
-    confirmResolverRef.current?.(false)
-    confirmResolverRef.current = null
-    setPendingConfirmation(null)
-  }, [])
+    resolveConfirmation(false)
+  }, [resolveConfirmation])
+
+  /** 预览工具栏触发的撤销：先确认，再申请写权限，最后直接执行 undo 工具 */
+  const handleUndoEdit = useCallback(async () => {
+    const file = undoTarget
+    if (!file || !activeSessionId) return
+    const state = await requestWritePermission(activeSessionId, file.name)
+    if (state === 'prompt') {
+      setBanner(t('sidepanel.writePermissionRetry'))
+      return
+    }
+    if (state !== 'granted') {
+      setBanner(
+        state === 'denied'
+          ? t('sidepanel.writePermissionDenied')
+          : t('sidepanel.writePermissionMissing'),
+      )
+      setUndoTarget(null)
+      return
+    }
+    const tool = createOfficeWriteTools(activeSessionId).find(
+      (item) => item.name === 'undo_document_edit',
+    )
+    if (!tool) {
+      setUndoTarget(null)
+      return
+    }
+    const result = await tool.execute(
+      { file_name: file.name },
+      { signal: new AbortController().signal, taskId: 'preview-undo', round: 0 },
+    )
+    setUndoTarget(null)
+    setPreviewFile(null)
+    setBanner(result.ok ? t('sidepanel.undoDone', { file: file.name }) : result.message)
+  }, [activeSessionId, undoTarget, t])
 
   const handleDismissInterrupted = useCallback(async () => {
     await clearAgentCheckpoint()
@@ -1227,15 +1310,17 @@ export default function App() {
         const browserTools = createBrowserTools(transport)
         const fileTools = createFileTools(sessionId)
         const officeTools = createOfficeTools(sessionId)
+        const officeWriteTools = createOfficeWriteTools(sessionId)
         // 只读工具在超限时会被优先淘汰，因此记录该标记供日志层使用
         const readOnlyNames = new Set(
-          [...browserTools, ...fileTools, ...officeTools]
+          [...browserTools, ...fileTools, ...officeTools, ...officeWriteTools]
             .filter((tool) => tool.readOnly)
             .map((tool) => tool.name),
         )
         for (const tool of browserTools) registry.register(tool)
         for (const tool of fileTools) registry.register(tool)
         for (const tool of officeTools) registry.register(tool)
+        for (const tool of officeWriteTools) registry.register(tool)
 
         const result = await runAgentLoop({
           chat: {
@@ -1254,10 +1339,9 @@ export default function App() {
           onTextDelta: appendDelta,
           onToolEvent: upsertToolEvent,
           onConfirmationRequest: (request) => {
-            // 用户在对话框下方勾选「允许全局自动执行风险操作」时跳过弹窗，
-            // 直接放行；此选项默认关闭，切换到开启时会弹出二次风险提示。
-            if (skipConfirm) return Promise.resolve(true)
-            return new Promise<boolean>((resolve, reject) => {
+            // 全局自动执行只覆盖普通副作用；forceConfirm（文档覆盖）必须让用户当场选择
+            if (skipConfirm && !request.forceConfirm) return Promise.resolve(true)
+            return new Promise<ConfirmationResult>((resolve, reject) => {
               confirmResolverRef.current = resolve
               setPendingConfirmation(request)
 
@@ -2111,7 +2195,50 @@ export default function App() {
                 </div>
                 <div
                   style={{
-                    margin: `${space.sm}px 0 ${space.md}px`,
+                    margin: `${space.sm}px 0 4px`,
+                    color: color.text,
+                    fontSize: fontSize.sm,
+                    lineHeight: 1.5,
+                  }}
+                >
+                  {(() => {
+                    const request = pendingConfirmation
+                    const file =
+                      typeof request.args.file_name === 'string'
+                        ? request.args.file_name
+                        : String(request.args.filename ?? '')
+                    if (request.toolName === 'edit_docx') {
+                      return t('sidepanel.confirmEditDocx', {
+                        file,
+                        count: String(
+                          Array.isArray(request.args.operations) ? request.args.operations.length : 0,
+                        ),
+                      })
+                    }
+                    if (request.toolName === 'edit_xlsx') {
+                      return t('sidepanel.confirmEditXlsx', {
+                        file,
+                        sheet: String(request.args.sheet ?? ''),
+                      })
+                    }
+                    if (
+                      request.toolName === 'create_docx' ||
+                      request.toolName === 'create_xlsx'
+                    ) {
+                      return t('sidepanel.confirmCreate', { file })
+                    }
+                    if (
+                      request.toolName === 'write_file' ||
+                      request.toolName === 'undo_document_edit'
+                    ) {
+                      return t('sidepanel.confirmWriteFile', { file })
+                    }
+                    return request.argsPreview
+                  })()}
+                </div>
+                <div
+                  style={{
+                    margin: `4px 0 ${space.md}px`,
                     maxHeight: 72,
                     overflowY: 'auto',
                     padding: '4px 6px',
@@ -2127,7 +2254,14 @@ export default function App() {
                 >
                   {pendingConfirmation.argsPreview}
                 </div>
-                <div style={{ display: 'flex', gap: space.md, justifyContent: 'flex-end' }}>
+                <div
+                  style={{
+                    display: 'flex',
+                    gap: space.md,
+                    justifyContent: 'flex-end',
+                    flexWrap: 'wrap',
+                  }}
+                >
                   <Button
                     size="sm"
                     variant="secondary"
@@ -2136,18 +2270,47 @@ export default function App() {
                   >
                     {t('sidepanel.deny')}
                   </Button>
-                  <Button
-                    size="sm"
-                    style={{
-                      background: color.successSolid,
-                      color: color.textInverse,
-                      borderColor: 'transparent',
-                    }}
-                    onClick={handleConfirmAction}
-                  >
-                    {t('sidepanel.run')}
-                  </Button>
+                  {pendingConfirmation.choices?.includes('save_as') && (
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      onClick={() => void handleConfirmChoice('save_as')}
+                    >
+                      {t('sidepanel.saveAs')}
+                    </Button>
+                  )}
+                  {pendingConfirmation.choices?.includes('overwrite') && (
+                    <Button
+                      size="sm"
+                      variant="danger"
+                      onClick={() => void handleConfirmChoice('overwrite')}
+                    >
+                      {t('sidepanel.overwriteOriginal')}
+                    </Button>
+                  )}
+                  {!pendingConfirmation.choices?.length && (
+                    <Button
+                      size="sm"
+                      style={{
+                        background: color.successSolid,
+                        color: color.textInverse,
+                        borderColor: 'transparent',
+                      }}
+                      onClick={handleConfirmAction}
+                    >
+                      {pendingConfirmation.requiresFileWritePermission
+                        ? t('sidepanel.authorizeWrite')
+                        : t('sidepanel.run')}
+                    </Button>
+                  )}
                 </div>
+                {pendingConfirmation.choices?.length ? (
+                  <div
+                    style={{ marginTop: 4, color: color.warningText, fontSize: fontSize.xs }}
+                  >
+                    {t('sidepanel.saveAsHint')}
+                  </div>
+                ) : null}
               </div>
             )}
 
@@ -2523,8 +2686,32 @@ export default function App() {
           sessionId={activeSessionId}
           file={previewFile}
           onClose={() => setPreviewFile(null)}
+          onUndo={(file) => setUndoTarget(file)}
         />
       )}
+
+      {/* 预览触发的撤销：写权限与覆盖同样需要用户确认 */}
+      <Dialog
+        open={undoTarget !== null}
+        title={t('file.undoEdit')}
+        closeLabel={t('common.close')}
+        onClose={() => setUndoTarget(null)}
+        width={420}
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setUndoTarget(null)}>
+              {t('sidepanel.deny')}
+            </Button>
+            <Button onClick={() => void handleUndoEdit()}>
+              {t('sidepanel.authorizeWrite')}
+            </Button>
+          </>
+        }
+      >
+        <p style={{ margin: 0, color: color.text, fontSize: fontSize.sm, lineHeight: 1.6 }}>
+          {t('sidepanel.confirmUndo', { file: undoTarget?.name ?? '' })}
+        </p>
+      </Dialog>
 
       <CommandPalette
         open={paletteOpen}
@@ -2651,7 +2838,7 @@ function recordedContextTokens(session?: SessionRecord | null): number {
 }
 
 /** 工具 schema 的粗略 token 开销，仅在服务端未返回 usage 时用于进度条兜底 */
-const TOOL_SCHEMA_TOKEN_ESTIMATE = 3_500
+const TOOL_SCHEMA_TOKEN_ESTIMATE = 5_000
 const CJK_PATTERN = /[\u3000-\u9fff\uff00-\uffef]/g
 
 /** CJK 按 1 字符≈1 token，其余按 4 字符≈1 token，仅用于进度条估算 */

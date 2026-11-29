@@ -5,7 +5,7 @@
 | 状态 | 已冻结（2026-11-29），进入 P0 验证 |
 | 目标版本 | v1.1（在 1.0.1 之后） |
 | 影响范围 | 新增 `packages/office-parser`；Side Panel 工具层、文件预览、系统提示词、i18n |
-| 不在本期 | PPT / PDF、Office 文件写回、服务端转换、模型无 Tool Calls 时的降级注入 |
+| 不在本期 | PPT / PDF、Office 文件写回（另见 `docs/design/office-document-editing.md`）、服务端转换、模型无 Tool Calls 时的降级注入 |
 
 ## 0. 结论
 
@@ -35,7 +35,7 @@
 
 ### 1.2 明确的非目标
 
-- 不修改、不写回 Office 文件（`write_file` 仍只支持纯文本）。
+- 不修改、不写回 Office 文件（`write_file` 仍只支持纯文本）；写入与编辑另见 `docs/design/office-document-editing.md`。
 - 不做格式转换与下载（如 docx → pdf/md 导出），后续可另立方案。
 - 不解析 PPT / PDF / ODF（v1 报「暂不支持」）。
 - 不依赖任何云端转换服务——这既是隐私要求，也是本项目「无后端」的架构约束。

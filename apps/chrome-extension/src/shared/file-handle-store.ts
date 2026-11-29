@@ -111,6 +111,37 @@ export async function getFileHandle(
   return record.handle
 }
 
+/** 按会话 + 文件名获取活句柄；只读内存缓存，不访问 IndexedDB */
+export function getLiveFileHandle(
+  sessionId: string,
+  name: string,
+): FileSystemFileHandle | null {
+  return liveHandles.get(buildFileId(sessionId, name)) ?? null
+}
+
+export type WritePermissionState = 'granted' | 'denied' | 'prompt' | 'missing'
+
+/**
+ * 在确认点击里申请文件写权限。
+ * 活句柄优先：写权限绑在句柄实例上，后续工具必须拿到同一个实例。
+ * 浏览器重启后内存缓存为空，允许一次 IndexedDB 读取（getFileHandle 会回填缓存），
+ * 因此这里不能先 await 别的异步操作，否则会错过用户手势的激活窗口。
+ */
+export async function requestWritePermission(
+  sessionId: string,
+  name: string,
+): Promise<WritePermissionState> {
+  const handle = getLiveFileHandle(sessionId, name) ?? (await getFileHandle(sessionId, name))
+  if (!handle) return 'missing'
+  try {
+    const state = await handle.requestPermission({ mode: 'readwrite' })
+    return state === 'granted' ? 'granted' : state === 'denied' ? 'denied' : 'prompt'
+  } catch {
+    // SecurityError 通常表示激活已失效：再点一次即可重新申请
+    return 'prompt'
+  }
+}
+
 /** 列出某个会话已绑定文件的元数据（不含句柄，不读取文件本体） */
 export async function listBoundFiles(sessionId: string): Promise<BoundFileMeta[]> {
   const db = await openLocalDb()

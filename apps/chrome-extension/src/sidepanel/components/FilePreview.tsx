@@ -7,7 +7,8 @@ import { useEffect, useRef, useState } from 'react'
 import { getFileHandle, type BoundFileMeta } from '../../shared/file-handle-store'
 import { formatDateTime, formatFileSize } from '../../shared/format'
 import { useI18n } from '../../shared/useI18n'
-import { Dialog, LoadingRow, color, fontSize, radius, space } from '../../ui'
+import { Button, Dialog, LoadingRow, color, fontSize, radius, space } from '../../ui'
+import { hasEditSnapshot } from '../office-edit-history'
 
 /** 预览上限：约 200 行 / 12k 字符，足够看清内容又不至于卡住渲染 */
 const PREVIEW_CHAR_LIMIT = 12_000
@@ -26,9 +27,11 @@ export interface FilePreviewProps {
   sessionId: string
   file: BoundFileMeta | null
   onClose: () => void
+  /** 覆盖编辑过且仍有内存快照时，允许用户请求撤销 */
+  onUndo?: (file: BoundFileMeta) => void
 }
 
-export function FilePreview({ sessionId, file, onClose }: FilePreviewProps) {
+export function FilePreview({ sessionId, file, onClose, onUndo }: FilePreviewProps) {
   const { t } = useI18n()
   const [state, setState] = useState<PreviewState>({ status: 'loading' })
   const requestRef = useRef(0)
@@ -84,13 +87,20 @@ export function FilePreview({ sessionId, file, onClose }: FilePreviewProps) {
       onClose={onClose}
       width={520}
       footer={
-        <span style={{ color: color.textFaint, fontSize: fontSize.xs, flex: 1 }}>
-          {file
-            ? `${formatFileSize(file.size)} · ${t('file.modified', {
-                time: formatDateTime(file.lastModified),
-              })}`
-            : ''}
-        </span>
+        <>
+          <span style={{ color: color.textFaint, fontSize: fontSize.xs, flex: 1 }}>
+            {file
+              ? `${formatFileSize(file.size)} · ${t('file.modified', {
+                  time: formatDateTime(file.lastModified),
+                })}`
+              : ''}
+          </span>
+          {file && onUndo && hasEditSnapshot(sessionId, file.name) && (
+            <Button size="sm" variant="secondary" onClick={() => onUndo(file)}>
+              {t('file.undoEdit')}
+            </Button>
+          )}
+        </>
       }
     >
       {state.status === 'loading' && <LoadingRow label={t('common.loading')} />}

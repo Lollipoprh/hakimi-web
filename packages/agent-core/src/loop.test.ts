@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createChatCompletion, type ChatResult, type ToolCall } from 'llm-client'
 import { buildToolContent, previewArgs, runAgentLoop } from './loop'
 import { ToolRegistry } from './registry'
-import type { AgentTool, ToolResult } from './types'
+import type { AgentTool, ConfirmationRequest, ToolResult } from './types'
 
 vi.mock('llm-client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('llm-client')>()
@@ -308,5 +308,77 @@ describe('previewArgs', () => {
     expect(preview).not.toContain('token-value')
     expect(preview).toContain('***')
     expect(preview).toContain('…')
+  })
+})
+
+describe('confirmation choices', () => {
+  it('forwards forceConfirm, choices and write permission, then injects the choice', async () => {
+    let seen: ConfirmationRequest | undefined
+    let contextChoice: string | undefined
+    const execute = vi.fn(
+      async (_args: Record<string, unknown>, context: { confirmationChoice?: string }) => {
+        contextChoice = context.confirmationChoice
+        return { ok: true, message: 'done' }
+      },
+    )
+    const registry = new ToolRegistry().register(
+      freeFormTool(execute as AgentTool['execute'], {
+        requiresConfirmation: true,
+        alwaysConfirm: true,
+        confirmationChoices: ['save_as', 'overwrite'],
+        requiresFileWritePermission: true,
+      }),
+    )
+
+    mockedCreate
+      .mockResolvedValueOnce(resultWith([toolCall('click_element', { file_name: 'a.docx' })]))
+      .mockResolvedValueOnce(resultWith([]))
+
+    const result = await runAgentLoop({
+      chat,
+      tools: registry,
+      messages: [],
+      onConfirmationRequest: async (request) => {
+        seen = request
+        return { allowed: true, choice: 'overwrite' }
+      },
+    })
+
+    expect(seen).toMatchObject({
+      forceConfirm: true,
+      choices: ['save_as', 'overwrite'],
+      requiresFileWritePermission: true,
+    })
+    expect(contextChoice).toBe('overwrite')
+    expect(result.stopReason).toBe('completed')
+  })
+
+  it('evaluates alwaysConfirm(args) and keeps denial as a boolean result', async () => {
+    let seen: ConfirmationRequest | undefined
+    const execute = vi.fn(async (): Promise<ToolResult> => ({ ok: true, message: 'done' }))
+    const registry = new ToolRegistry().register(
+      freeFormTool(execute, {
+        requiresConfirmation: true,
+        alwaysConfirm: (args) => args.overwrite === true,
+      }),
+    )
+
+    mockedCreate
+      .mockResolvedValueOnce(resultWith([toolCall('click_element', { overwrite: false })]))
+      .mockResolvedValueOnce(resultWith([]))
+
+    const result = await runAgentLoop({
+      chat,
+      tools: registry,
+      messages: [],
+      onConfirmationRequest: async (request) => {
+        seen = request
+        return false
+      },
+    })
+
+    expect(seen?.forceConfirm).toBe(false)
+    expect(execute).not.toHaveBeenCalled()
+    expect(result.logs[0]?.code).toBe('needs_confirmation')
   })
 })
