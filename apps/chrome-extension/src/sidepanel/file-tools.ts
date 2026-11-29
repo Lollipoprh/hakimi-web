@@ -7,7 +7,12 @@
 // - read_file/write_file 只处理纯文本；Word/Excel 由 office-tools.ts 读取，read_file 只负责分流提示。
 
 import type { AgentTool, JsonSchema, ToolResult } from 'agent-core'
-import { detectFormat, FILE_SIGNATURES, type OfficeFormat } from 'office-parser'
+import {
+  detectFormat,
+  FILE_SIGNATURES,
+  MAX_OFFICE_FILE_BYTES,
+  type OfficeFormat,
+} from 'office-parser'
 import {
   getFileHandle,
   listBoundFiles,
@@ -182,6 +187,10 @@ function hasSignature(bytes: Uint8Array, signature: readonly number[]): boolean 
   return signature.every((byte, index) => bytes[index] === byte)
 }
 
+function formatMegabytes(bytes: number): string {
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
 /** read_file 只识别需要分流的二进制头，其余内容仍按原来的文本白名单处理 */
 async function inspectBinaryFile(file: File): Promise<ToolResult | null> {
   const prefix = new Uint8Array(await file.slice(0, 8).arrayBuffer())
@@ -202,7 +211,16 @@ async function inspectBinaryFile(file: File): Promise<ToolResult | null> {
   }
   if (!hasSignature(prefix, FILE_SIGNATURES.ZIP)) return null
 
-  // ZIP 的条目表在文件尾部，只有 PK 文件才需要读完整字节来判断是否为 OOXML。
+  // ZIP 的条目表在文件尾部，只有 PK 文件才需要读完整字节来判断是否为 OOXML；
+  // 超过 Office 总上限的压缩包直接拒绝，避免为了嗅探把整包读进内存。
+  if (file.size > MAX_OFFICE_FILE_BYTES) {
+    return {
+      ok: false,
+      code: 'unsupported_page',
+      message: `文件「${file.name}」是 ZIP 压缩包，大小 ${formatMegabytes(file.size)}，超过 Office 文件总上限 ${formatMegabytes(MAX_OFFICE_FILE_BYTES)}；read_file 不会整体读取超限的二进制压缩包。如为 Word/Excel 文档，请精简后重新绑定`,
+    }
+  }
+
   try {
     const detected = detectFormat(new Uint8Array(await file.arrayBuffer()))
     if (detected.kind === 'docx' || detected.kind === 'xlsx' || detected.kind === 'encrypted') {

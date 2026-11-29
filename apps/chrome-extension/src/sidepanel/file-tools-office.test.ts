@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentToolContext } from 'agent-core'
+import { MAX_OFFICE_FILE_BYTES } from 'office-parser'
 import { getFileHandle, listBoundFiles } from '../shared/file-handle-store'
 import { createFileTools } from './file-tools'
 
@@ -77,6 +78,21 @@ describe('Office file routing', () => {
     mockBoundFile(new File(['{\\rtf1 text}'], '文档.rtf'))
     const rtf = await getTool('read_file').execute({ file_name: '文档.rtf' }, context)
     expect(rtf.message).toContain('RTF')
+  })
+
+  it('rejects an oversized ZIP by size without reading the whole file', async () => {
+    const file = new File([new Uint8Array([0x50, 0x4b, 0x03, 0x04])], '超大.zip')
+    Object.defineProperty(file, 'size', { value: MAX_OFFICE_FILE_BYTES + 1 })
+    const readAll = vi.fn(async () => new ArrayBuffer(0))
+    Object.defineProperty(file, 'arrayBuffer', { value: readAll })
+    mockBoundFile(file)
+
+    const result = await getTool('read_file').execute({ file_name: '超大.zip' }, context)
+
+    expect(result).toMatchObject({ ok: false, code: 'unsupported_page' })
+    expect(result.message).toContain('ZIP 压缩包')
+    expect(result.message).toContain('超过 Office 文件总上限')
+    expect(readAll).not.toHaveBeenCalled()
   })
 
   it('keeps reading normal text files', async () => {
