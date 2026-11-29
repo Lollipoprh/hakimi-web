@@ -4,9 +4,10 @@
 // - 工具只接受文件名（file_name），引用用户在侧边栏已绑定的文件，不接受路径。
 // - 读取是只读工具，不弹确认；写入是副作用工具，走 requiresConfirmation 流程。
 // - 绑定时已获用户授权，读写不再重复校验权限；句柄失效（文件被移动/删除）时直接报错。
-// - 仅支持纯文本格式；二进制格式（.docx/.pdf/.xlsx 等）会被拒绝。
+// - read_file/write_file 只处理纯文本；Word/Excel 由 office-tools.ts 读取，read_file 只负责分流提示。
 
 import type { AgentTool, JsonSchema, ToolResult } from 'agent-core'
+import { detectFormat, FILE_SIGNATURES, type OfficeFormat } from 'office-parser'
 import {
   getFileHandle,
   listBoundFiles,
@@ -117,12 +118,14 @@ function isTextFile(name: string): boolean {
   return ext === '' || TEXT_EXTENSIONS.has(ext)
 }
 
-/** 按会话 + 文件名取已绑定文件，统一处理未绑定 / 句柄失效 / 非文本三类错误 */
-async function resolveBoundFile(
+type ResolvedBoundFile = { file: File; handle: FileSystemFileHandle }
+
+/** 只负责定位绑定文件；文本白名单由 resolveBoundFile 单独处理，Office 工具不得复用它 */
+async function findBoundFile(
   sessionId: string,
   fileName: string,
   action: string,
-): Promise<{ file: File; handle: FileSystemFileHandle } | ToolResult> {
+): Promise<ResolvedBoundFile | ToolResult> {
   const handle = await getFileHandle(sessionId, fileName)
   if (!handle) {
     return {
@@ -132,9 +135,8 @@ async function resolveBoundFile(
     }
   }
 
-  let file: File
   try {
-    file = await handle.getFile()
+    return { file: await handle.getFile(), handle }
   } catch {
     return {
       ok: false,
@@ -142,22 +144,82 @@ async function resolveBoundFile(
       message: `文件「${fileName}」无法${action}，可能已被移动或删除。请提醒用户解绑后重新添加该文件`,
     }
   }
+}
 
-  if (!isTextFile(file.name)) {
+function rejectNonTextFile(file: File, action: string): ToolResult {
+  return {
+    ok: false,
+    code: 'unsupported_page',
+    message: `文件「${file.name}」不是纯文本格式，暂不支持${action}（仅支持 .txt/.md/.json/.csv/代码文件等文本格式）`,
+  }
+}
+
+/** 写入仍沿用原文本白名单，不能因新增 Office 读取工具而允许写回二进制文档 */
+async function resolveBoundFile(
+  sessionId: string,
+  fileName: string,
+  action: string,
+): Promise<ResolvedBoundFile | ToolResult> {
+  const resolved = await findBoundFile(sessionId, fileName, action)
+  if (!isResolved(resolved)) return resolved
+  return isTextFile(resolved.file.name) ? resolved : rejectNonTextFile(resolved.file, action)
+}
+
+function isResolved(result: ResolvedBoundFile | ToolResult): result is ResolvedBoundFile {
+  return 'file' in result
+}
+
+const OFFICE_EXTENSIONS: Readonly<Record<string, OfficeFormat>> = {
+  '.doc': 'doc',
+  '.docx': 'docx',
+  '.docm': 'docx',
+  '.xls': 'xls',
+  '.xlsx': 'xlsx',
+  '.xlsm': 'xlsx',
+}
+
+function hasSignature(bytes: Uint8Array, signature: readonly number[]): boolean {
+  return signature.every((byte, index) => bytes[index] === byte)
+}
+
+/** read_file 只识别需要分流的二进制头，其余内容仍按原来的文本白名单处理 */
+async function inspectBinaryFile(file: File): Promise<ToolResult | null> {
+  const prefix = new Uint8Array(await file.slice(0, 8).arrayBuffer())
+  if (hasSignature(prefix, FILE_SIGNATURES.OLE)) {
     return {
       ok: false,
       code: 'unsupported_page',
-      message: `文件「${file.name}」不是纯文本格式，暂不支持${action}（仅支持 .txt/.md/.json/.csv/代码文件等文本格式）`,
+      message: `文件「${file.name}」是 OLE/Office 二进制文档，read_file 只读取纯文本；请改用 read_office_outline 和 read_office_content`,
     }
   }
+  if (hasSignature(prefix, FILE_SIGNATURES.PDF) || hasSignature(prefix, FILE_SIGNATURES.RTF)) {
+    const format = hasSignature(prefix, FILE_SIGNATURES.PDF) ? 'PDF' : 'RTF'
+    return {
+      ok: false,
+      code: 'unsupported_page',
+      message: `暂不支持读取 ${format} 文件「${file.name}」；Office 工具支持 doc/docx/xls/xlsx`,
+    }
+  }
+  if (!hasSignature(prefix, FILE_SIGNATURES.ZIP)) return null
 
-  return { file, handle }
-}
-
-function isResolved(
-  result: { file: File; handle: FileSystemFileHandle } | ToolResult,
-): result is { file: File; handle: FileSystemFileHandle } {
-  return 'file' in result
+  // ZIP 的条目表在文件尾部，只有 PK 文件才需要读完整字节来判断是否为 OOXML。
+  try {
+    const detected = detectFormat(new Uint8Array(await file.arrayBuffer()))
+    if (detected.kind === 'docx' || detected.kind === 'xlsx' || detected.kind === 'encrypted') {
+      return {
+        ok: false,
+        code: 'unsupported_page',
+        message: `文件「${file.name}」是 Office 文档，请改用 read_office_outline 查看结构，再用 read_office_content 按需读取`,
+      }
+    }
+  } catch {
+    // 损坏或受限的 ZIP 在这里仍按普通二进制拒绝，具体解析原因由 Office 工具报告。
+  }
+  return {
+    ok: false,
+    code: 'unsupported_page',
+    message: `文件「${file.name}」是不受支持的 ZIP 二进制文件，并非可识别的 Word/Excel 文档`,
+  }
 }
 
 /**
@@ -326,7 +388,7 @@ export function createFileTools(sessionId: string): AgentTool[] {
     {
       name: 'list_bound_files',
       description:
-        'List the local files the user has bound to the current chat session, each with file name, size and last modified time. Call this before read_file or write_file to learn which files are available. Returns an empty list if no file is bound.',
+        'List the local files the user has bound to the current chat session, each with file name, size and last modified time. Office files include kind="office" and a format hint; read them with read_office_outline and read_office_content. Call this before file tools to learn which files are available. Returns an empty list if no file is bound.',
       parameters: EMPTY_PARAMS,
       readOnly: true,
       async execute(): Promise<ToolResult> {
@@ -339,9 +401,13 @@ export function createFileTools(sessionId: string): AgentTool[] {
               '当前会话没有绑定任何本地文件。如需新建文件，可直接调用 download_file 保存到系统下载目录。',
           }
         }
+        const data = files.map((file) => {
+          const format = OFFICE_EXTENSIONS[getExtension(file.name)]
+          return format ? { ...file, kind: 'office' as const, format } : file
+        })
         return {
           ok: true,
-          data: files,
+          data,
           message: `当前会话已绑定 ${files.length} 个文件：${files.map((f) => f.name).join('、')}`,
         }
       },
@@ -349,7 +415,7 @@ export function createFileTools(sessionId: string): AgentTool[] {
     {
       name: 'read_file',
       description:
-        'Read the text content of a bound local file by its file name. Use list_bound_files first to get available file names. Only plain-text files (.txt, .md, .json, .csv, code files, etc.) are supported; binary files like .docx/.pdf/.xlsx are rejected. The full text is returned so the model can analyze it.',
+        'Read the text content of a bound local plain-text file by its file name. Use list_bound_files first to get available file names. Only plain-text files (.txt, .md, .json, .csv, code files, etc.) are supported. For Word/Excel files, call read_office_outline first and then read_office_content instead. PDF and RTF are not supported.',
       parameters: {
         type: 'object',
         properties: {
@@ -363,10 +429,14 @@ export function createFileTools(sessionId: string): AgentTool[] {
       },
       readOnly: true,
       async execute(args): Promise<ToolResult> {
-        const resolved = await resolveBoundFile(sessionId, String(args.file_name), '读取')
+        const resolved = await findBoundFile(sessionId, String(args.file_name), '读取')
         if (!isResolved(resolved)) return resolved
 
         const { file } = resolved
+        const binaryResult = await inspectBinaryFile(file)
+        if (binaryResult) return binaryResult
+        if (!isTextFile(file.name)) return rejectNonTextFile(file, '读取')
+
         const content = await file.text()
         return {
           ok: true,

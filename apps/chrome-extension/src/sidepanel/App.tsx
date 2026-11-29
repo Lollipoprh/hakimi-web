@@ -26,6 +26,7 @@ import {
 } from 'agent-core'
 import { createBrowserTools } from 'browser-tools'
 import { createFileTools } from './file-tools'
+import { createOfficeTools } from './office-tools'
 import {
   addSessionUsage,
   appendSessionMessage,
@@ -1224,14 +1225,16 @@ export default function App() {
         const registry = new ToolRegistry()
         const browserTools = createBrowserTools(transport)
         const fileTools = createFileTools(sessionId)
+        const officeTools = createOfficeTools(sessionId)
         // 只读工具在超限时会被优先淘汰，因此记录该标记供日志层使用
         const readOnlyNames = new Set(
-          [...browserTools, ...fileTools]
+          [...browserTools, ...fileTools, ...officeTools]
             .filter((tool) => tool.readOnly)
             .map((tool) => tool.name),
         )
         for (const tool of browserTools) registry.register(tool)
         for (const tool of fileTools) registry.register(tool)
+        for (const tool of officeTools) registry.register(tool)
 
         const result = await runAgentLoop({
           chat: {

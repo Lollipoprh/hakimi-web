@@ -437,13 +437,20 @@ export const READ_FILE_CONTENT_LIMIT = 20_000
 /** 其余工具结果（message + data）进上下文的上限（字符） */
 export const DEFAULT_TOOL_CONTENT_LIMIT = 8_000
 
+/** 工具结果进上下文前的最后保险；Office 工具自身还会按更小的语义块截断 */
+export const TOOL_CONTENT_LIMITS: Readonly<Record<string, number>> = {
+  read_file: READ_FILE_CONTENT_LIMIT,
+  read_office_content: 24_000,
+  read_office_outline: DEFAULT_TOOL_CONTENT_LIMIT,
+}
+
 /**
  * 工具结果进上下文前的硬截断。
  * 保持 `{ ok, code?, message, data? }` 形状，只额外加 `truncated: true`；
  * `data` 被截断后退化为字符串，避免模型把半截 JSON 当成完整结构。
  */
 export function buildToolContent(toolName: string, payload: Record<string, unknown>): string {
-  const limit = toolName === 'read_file' ? READ_FILE_CONTENT_LIMIT : DEFAULT_TOOL_CONTENT_LIMIT
+  const limit = TOOL_CONTENT_LIMITS[toolName] ?? DEFAULT_TOOL_CONTENT_LIMIT
   const full = safeStringify(payload)
   if (full.length <= limit) return full
 

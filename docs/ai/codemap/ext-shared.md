@@ -53,7 +53,7 @@ used by: `apps/chrome-extension/src/shared/storage.ts`
 - :145 — `deleteSessionFiles`
 - :161 — `updateFileMeta`
 imports: `apps/chrome-extension/src/shared/local-db.ts`
-used by: `apps/chrome-extension/src/sidepanel/App.tsx`, `apps/chrome-extension/src/sidepanel/components/FilePreview.tsx`, `apps/chrome-extension/src/sidepanel/file-tools.ts`
+used by: `apps/chrome-extension/src/sidepanel/App.tsx`, `apps/chrome-extension/src/sidepanel/components/FilePreview.tsx`, `apps/chrome-extension/src/sidepanel/file-tools.ts`, `apps/chrome-extension/src/sidepanel/office-tools.ts`
 
 ## src/shared/format.ts (18 lines)
 - :4 — `formatFileSize`

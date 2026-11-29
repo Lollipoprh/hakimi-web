@@ -72,7 +72,7 @@ Use these product terms to find files and symbols. Line numbers belong in the ge
 - Manifest-level strings (name, store description, toolbar tooltip): `apps/chrome-extension/public/_locales/`, `apps/chrome-extension/manifest.config.ts` (`default_locale`)
 - Language picker (Settings → 通用): `apps/chrome-extension/src/options/App.tsx` (`GeneralPanel`)
 - Task text in the UI (history cards, tool-call cards, message bubbles, banners, confirm dialogs) all go through `t()`; dynamic strings use `useI18n()`
-- Deliberately not localized: tool-result messages returned to the model in `apps/chrome-extension/src/background/index.ts` and `apps/chrome-extension/src/sidepanel/file-tools.ts` — the model reads them, they are not rendered as UI
+- Deliberately not localized: tool-result messages returned to the model in `apps/chrome-extension/src/background/index.ts`, `apps/chrome-extension/src/sidepanel/file-tools.ts` and `apps/chrome-extension/src/sidepanel/office-tools.ts` — the model reads them, they are not rendered as UI
 
 ## UI components and design tokens
 
@@ -122,6 +122,15 @@ Use these product terms to find files and symbols. Line numbers belong in the ge
 - Artifact list: `apps/chrome-extension/src/sidepanel/components/ArtifactList.tsx` — shown above the task records (both the wide right column and the slide-over) with a `显示` action that calls `chrome.downloads.show`, falling back to the Downloads folder when that download is gone
 - Display formatting shared by the panel and dialogs: `apps/chrome-extension/src/shared/format.ts` (`formatFileSize`, `formatDateTime`)
 
+## Office document parsing (P1 main path)
+
+- Package `packages/office-parser` (`src/index.ts`) — pure functions, no `chrome.*` / DOM / Node APIs, input `Uint8Array`; exports `detectFormat` / `parseOfficeFile` and bounded sheet/document range helpers. Design: `docs/design/office-document-parsing.md` (frozen 2026-11-29); P0 record: `docs/design/office-p0-verification.md`
+- P1/P2 implement signature sniffing, bounded ZIP extraction, docx Markdown/outline parsing, SheetJS xlsx/xls parsing and `.doc` extraction through CFB Word 97 piece tables or Word 6/95 legacy code pages. DOC output preserves text and simple table cells, with deterministic pseudo outlines; FilePreview, i18n warning copy and prompt/chip refinements remain P3
+- Side Panel tools: `apps/chrome-extension/src/sidepanel/office-tools.ts` (`createOfficeTools`, `read_office_outline`, `read_office_content`) — headings/sections for Word, sheet/range pagination for Excel; `office-cache.ts` provides in-memory LRU + single-flight keyed by session, name, size and mtime. Registration and read-only log classification live in `App.tsx`
+- `file-tools.ts` marks Office entries in `list_bound_files` and diverts Office/PDF/RTF/ZIP signatures away from text decoding; `write_file` keeps its original text-only guard
+- Dependencies live in `packages/office-parser/package.json` (pnpm isolated `node_modules`): `fflate` 0.8.3, `fast-xml-parser` 5.12.1, `cfb` 1.2.2, `xlsx` 0.20.3 via the SheetJS CDN tarball (npm 0.18.5 must not be used — CVE-2023-30533 / CVE-2024-22363). SheetJS is loaded through `await import('xlsx')`, so it stays in its own lazy chunk
+- Limits after P0 measurement: xlsx/xls ≤ 10MB; docx ≤ 25MB with `word/document.xml` ≤ 20MB (40MB XML took 9.3s to parse, too close to the 20s tool timeout); .doc ≤ 25MB
+
 ## Provider configuration: model, key, and URL
 
 - Storage: `apps/chrome-extension/src/shared/storage.ts` (`ProviderConfig`, `loadProviders`, `saveProvider`)
@@ -147,6 +156,6 @@ Use these product terms to find files and symbols. Line numbers belong in the ge
 
 - Session memory block (previous-run ledger + digest) assembled before every request and placed after history, before the new user message: `apps/chrome-extension/src/sidepanel/memory-assembly.ts` (`buildSessionMemory`, `loadSessionMemory`, `selectPreviousRun`)
 - `/` built-in commands (`/compact`, `/memory`, `/help`, `/clear`): `apps/chrome-extension/src/sidepanel/slash-commands.ts` (`parseSlashCommand`, `runSlashCommand`, `SLASH_COMMANDS`) — intercepted before the provider check; never sent to the model or billed, and their notice cards are persisted as session messages but filtered out of model context
-- Tool-result hard truncation before entering context: `packages/agent-core/src/loop.ts` (`buildToolContent`, `READ_FILE_CONTENT_LIMIT`, `DEFAULT_TOOL_CONTENT_LIMIT`)
+- Tool-result hard truncation before entering context: `packages/agent-core/src/loop.ts` (`buildToolContent`, `TOOL_CONTENT_LIMITS`, `READ_FILE_CONTENT_LIMIT`, `DEFAULT_TOOL_CONTENT_LIMIT`); Office content gets a 24k envelope while the tools themselves semantically truncate outline/content first
 - Session digest fields and `/compact` writes: `apps/chrome-extension/src/shared/session-storage.ts` (`SessionRecord.digest`, `saveSessionDigest`, `digestThroughMessageId`, `contextTokens` / `saveSessionContextTokens` for the context meter)
 - `round_limit` results return `pendingCalls` / `signatures` and synthesize their own `tool` replies: `packages/agent-core/src/loop.ts` (`runAgentLoop`)

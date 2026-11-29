@@ -283,6 +283,17 @@ describe('buildToolContent', () => {
     expect(content.length).toBeLessThanOrEqual(8_000)
     expect((JSON.parse(content) as Record<string, unknown>).truncated).toBe(true)
   })
+
+  it('leaves room for the Office content JSON envelope', () => {
+    const content = buildToolContent('read_office_content', {
+      ok: true,
+      message: 'office',
+      data: 'z'.repeat(30_000),
+    })
+    expect(content.length).toBeLessThanOrEqual(24_000)
+    expect(content.length).toBeGreaterThan(8_000)
+    expect((JSON.parse(content) as Record<string, unknown>).truncated).toBe(true)
+  })
 })
 
 describe('previewArgs', () => {
