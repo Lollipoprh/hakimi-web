@@ -1925,8 +1925,13 @@ export default function App() {
         >
           {/* 消息区单独成层，侧拉按钮以此为基准垂直居中，不因输入框而偏移 */}
           <div style={{ flex: 1, minHeight: 0, position: 'relative', display: 'flex' }}>
-            {/* overflow-x: clip —— 横向永不出现滚动条，避免长内容把消息列推歪 */}
-            <main style={{ flex: 1, overflowY: 'auto', overflowX: 'clip', padding: '12px 14px' }}>
+            {/* overflow-x: clip —— 横向永不出现滚动条，避免长内容把消息列推歪。
+                minWidth: 0 不能省：main 是横向 flex 的 item，默认 min-width:auto 等于
+                内容的最小宽度，宽表格会把整列撑出侧栏，气泡跟着变宽、表格自身反而不溢出，
+                结果就是右侧内容被裁掉且没有横向滚动条。 */}
+            <main
+              style={{ flex: 1, minWidth: 0, overflowY: 'auto', overflowX: 'clip', padding: '12px 14px' }}
+            >
               {loading ? (
                 <LoadingRow label={t('common.loading')} />
               ) : !provider ? (

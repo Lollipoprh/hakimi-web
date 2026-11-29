@@ -143,11 +143,11 @@ function BlockView({
   }
 }
 
-// 侧栏宽度有限，表格是唯一可能比容器宽的内容。策略是「先压再滚」：
-// 1. 表格宽度跟随气泡（100%），列宽由内容自动分配；
-// 2. 单元格允许在必要时断词（长 URL、长标识符），并保留最小列宽，
-//    避免表格被内容一路撑宽；
-// 3. 压到最小宽度仍放不下时，容器横向滚动，首列固定住，并在表格下方提示。
+// 侧栏宽度有限，表格是唯一可能比容器宽的内容。策略是「按内容给宽度，放不下就横滚」：
+// 1. 表格宽度取 max-content（至少铺满气泡），列宽按内容自然排布 ——
+//    如果强行 width:100%，列多时每列会被压成两三个字的竖条，文本等于看不全；
+// 2. 单元格给可读的宽度下限、给上限让长文本在列内换行，长 URL 允许断词；
+// 3. 仍放不下时容器横向滚动，首列固定住，并在表格下方提示。
 function TableView({
   block,
   surface,
@@ -170,7 +170,25 @@ function TableView({
     observer.observe(container)
     const table = container.firstElementChild
     if (table) observer.observe(table)
-    return () => observer.disconnect()
+
+    // 鼠标用户没有触控板的横向手势：把纵向滚轮转成横向滚动。
+    // 滚到两端后放行，页面还能继续正常上下滚，不会把表格当滚轮陷阱。
+    const handleWheel = (event: WheelEvent) => {
+      if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return
+      const max = container.scrollWidth - container.clientWidth
+      if (max <= 1) return
+      const atStart = container.scrollLeft <= 0
+      const atEnd = container.scrollLeft >= max
+      if ((event.deltaY < 0 && atStart) || (event.deltaY > 0 && atEnd)) return
+      container.scrollLeft = Math.max(0, Math.min(max, container.scrollLeft + event.deltaY))
+      event.preventDefault()
+    }
+    container.addEventListener('wheel', handleWheel, { passive: false })
+
+    return () => {
+      observer.disconnect()
+      container.removeEventListener('wheel', handleWheel)
+    }
   }, [])
 
   const cell: CSSProperties = {
@@ -181,7 +199,9 @@ function TableView({
     whiteSpace: 'normal',
     // 默认单元格的最小宽度由最长的不可断词决定；anywhere 让长 URL 不再把整张表撑爆
     overflowWrap: 'anywhere',
-    minWidth: 48,
+    // 下限保证每列还能读出几个字；上限让长文本在列内换行，而不是把表拉成一条长横带
+    minWidth: 64,
+    maxWidth: 200,
   }
 
   // 首列固定：横向滚动时仍能对上是哪一行。底色必须与气泡一致，否则滚过的内容会透出来
@@ -216,8 +236,9 @@ function TableView({
             fontSize: fontSize.xs,
             lineHeight: 1.5,
             color: color.text,
-            // 跟随气泡宽度；内容压不下去时由外层滚动接管
-            width: '100%',
+            // 按内容排布（至少铺满气泡）；放不下时由外层滚动接管
+            width: 'max-content',
+            minWidth: '100%',
           }}
         >
           <thead>
@@ -265,11 +286,55 @@ function TableView({
           }}
         >
           <span aria-hidden="true">↔</span>
-          <span>{t('markdown.tableScrollHint')}</span>
+          <span style={{ flex: 1, minWidth: 0 }}>{t('markdown.tableScrollHint')}</span>
+          {/* Windows 的滚动条默认会自动隐藏，光靠底部细条用户会以为「没得滚」，
+              所以再给一对常显的翻页按钮 */}
+          <button
+            type="button"
+            aria-label={t('markdown.tableScrollLeft')}
+            onClick={() => scrollPage(scrollRef.current, -1)}
+            style={scrollButton}
+          >
+            ←
+          </button>
+          <button
+            type="button"
+            aria-label={t('markdown.tableScrollRight')}
+            onClick={() => scrollPage(scrollRef.current, 1)}
+            style={scrollButton}
+          >
+            →
+          </button>
         </div>
       )}
     </div>
   )
+}
+
+/** 表格横向翻一屏（留出一点重叠，避免漏看边界内容） */
+function scrollPage(container: HTMLDivElement | null, direction: 1 | -1): void {
+  if (!container) return
+  container.scrollBy({
+    left: direction * Math.round(container.clientWidth * 0.8),
+    behavior: 'smooth',
+  })
+}
+
+const scrollButton: CSSProperties = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  flex: 'none',
+  width: 20,
+  height: 18,
+  padding: 0,
+  border: `1px solid ${color.border}`,
+  borderRadius: radius.xs,
+  background: color.surface,
+  color: color.textMuted,
+  cursor: 'pointer',
+  fontSize: fontSize.xs,
+  lineHeight: 1,
 }
 
 function CodeBlock({ code, lang }: { code: string; lang: string }) {

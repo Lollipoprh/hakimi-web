@@ -338,9 +338,21 @@ body {
   background: var(--wc-surface-subtle);
 }
 
-/* 宽表格的横向滚动条：比全局更细，避免在窄侧栏里吃掉半行表格 */
+/* 宽表格的横向滚动条：稍粗、颜色更深。Windows 的滚动条默认会淡出，
+   8px 的浅色细条几乎看不见，用户会以为表格不能滚 */
+.ui-table-scroll {
+  scrollbar-color: var(--wc-text-faint) transparent;
+}
+
 .ui-table-scroll::-webkit-scrollbar {
-  height: 8px;
+  height: 10px;
+}
+
+.ui-table-scroll::-webkit-scrollbar-thumb {
+  background: var(--wc-text-faint);
+  background-clip: content-box;
+  border: 2px solid transparent;
+  border-radius: 999px;
 }
 
 /* 侧栏右缘的侧拉标签：补上悬浮反馈，命中区在组件里放大到 24×60 */

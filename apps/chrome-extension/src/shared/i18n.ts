@@ -243,7 +243,9 @@ const zh = {
   'message.edit': '编辑并重发',
 
   'markdown.tableRegion': '数据表格',
-  'markdown.tableScrollHint': '表格较宽，可左右滑动查看完整内容',
+  'markdown.tableScrollHint': '表格较宽，可左右滑动或滚轮滚动查看',
+  'markdown.tableScrollLeft': '向左滚动表格',
+  'markdown.tableScrollRight': '向右滚动表格',
 
   'run.title': '执行记录',
   'run.retry': '重新生成这条回答',
@@ -544,6 +546,8 @@ const en: Record<MessageKey, string> = {
 
   'markdown.tableRegion': 'Data table',
   'markdown.tableScrollHint': 'Wide table — scroll sideways to see the rest',
+  'markdown.tableScrollLeft': 'Scroll table left',
+  'markdown.tableScrollRight': 'Scroll table right',
 
   'run.title': 'Run',
   'run.retry': 'Regenerate this answer',
