@@ -16,3 +16,19 @@ interface OpenFilePickerOptions {
 interface Window {
   showOpenFilePicker(options?: OpenFilePickerOptions): Promise<FileSystemFileHandle[]>
 }
+
+// File System Access 的权限方法未包含在 TS 内置 DOM 库中
+type FileSystemPermissionMode = 'read' | 'readwrite'
+
+interface FileSystemHandlePermissionDescriptor {
+  mode?: FileSystemPermissionMode
+}
+
+interface FileSystemHandle {
+  queryPermission(
+    descriptor?: FileSystemHandlePermissionDescriptor,
+  ): Promise<PermissionState>
+  requestPermission(
+    descriptor?: FileSystemHandlePermissionDescriptor,
+  ): Promise<PermissionState>
+}

@@ -35,7 +35,11 @@ export interface AgentToolContext {
   round: number
   /** 目标标签页；浏览器工具使用，非浏览器工具忽略 */
   tabId?: number
+  /** 用户在确认条选择的保存方式，例如 'overwrite' | 'save_as' */
+  confirmationChoice?: string
 }
+
+export type ConfirmationResult = boolean | { allowed: boolean; choice?: string }
 
 export interface AgentTool {
   name: string
@@ -45,6 +49,12 @@ export interface AgentTool {
   readOnly?: boolean
   /** 有副作用的动作（发送、提交、删除）需在阶段 6 接入用户确认 */
   requiresConfirmation?: boolean
+  /** true 或返回 true 时，忽略“全局自动执行风险操作”开关，始终弹出确认 */
+  alwaysConfirm?: boolean | ((args: Record<string, unknown>) => boolean)
+  /** 可选保存方式 id；宿主渲染成按钮，选择结果通过 context.confirmationChoice 传入 */
+  confirmationChoices?: readonly string[]
+  /** 写文件前需要先拿到 readwrite 权限（write_file / edit_* / undo_*） */
+  requiresFileWritePermission?: boolean
   execute(args: Record<string, unknown>, context: AgentToolContext): Promise<ToolResult>
 }
 
@@ -72,6 +82,12 @@ export interface ConfirmationRequest {
   /** 目标标签页提示，宿主可展示给用户 */
   tabId?: number
   signal?: AbortSignal
+  /** 即使宿主开启“自动执行风险操作”也必须确认 */
+  forceConfirm?: boolean
+  /** 可选保存方式 id，宿主渲染成按钮 */
+  choices?: readonly string[]
+  /** 确认点击后需要先申请文件写权限 */
+  requiresFileWritePermission?: boolean
 }
 
 /** 未完成任务的检查点：Side Panel 关闭或扩展重启后用于标记"已中断" */

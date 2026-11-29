@@ -62,6 +62,7 @@ const zh = {
   'artifact.hint': '文件保存在系统下载目录，这里只记录文件名。',
 
   'file.previewTitle': '文件预览：{name}',
+  'file.undoEdit': '撤销上次编辑',
   'file.previewBinary': '该文件不是纯文本，暂不支持预览。',
   'file.previewFailed': '读取失败，可能是文件访问权限已失效，请重新绑定。',
   'file.previewTruncated': '内容较长，仅显示前 {lines} 行（共 {total} 行）。',
@@ -81,6 +82,19 @@ const zh = {
   'sidepanel.awaitingConfirmation': '等待确认：',
   'sidepanel.run': '确认执行',
   'sidepanel.deny': '拒绝',
+  'sidepanel.saveAs': '另存为新文件',
+  'sidepanel.overwriteOriginal': '覆盖原文件',
+  'sidepanel.saveAsHint': '「覆盖原文件」会替换原文件，可在本会话内撤销',
+  'sidepanel.authorizeWrite': '允许并授权写入',
+  'sidepanel.writePermissionRetry': '写入授权未完成，请再点一次「允许并授权写入」',
+  'sidepanel.writePermissionDenied': '写入权限已被拒绝，请在站点设置中允许访问后重新绑定文件',
+  'sidepanel.writePermissionMissing': '文件句柄已失效，请重新绑定该文件',
+  'sidepanel.confirmEditDocx': '「{file}」：{count} 个文档操作——请选择保存方式',
+  'sidepanel.confirmEditXlsx': '「{file}」：将修改工作表「{sheet}」——请选择保存方式',
+  'sidepanel.confirmCreate': '将生成「{file}」到下载目录',
+  'sidepanel.confirmWriteFile': '将写入「{file}」，点击后可能需要浏览器写入授权',
+  'sidepanel.confirmUndo': '将把「{file}」恢复为上次覆盖前的内容，需要浏览器写入授权。',
+  'sidepanel.undoDone': '已撤销对「{file}」的上次编辑',
   'sidepanel.noProviderTitle': '尚未配置模型供应商',
   'sidepanel.openSettings': '前往设置',
   'sidepanel.emptyChatTitle': '开始一个新任务',
@@ -243,7 +257,9 @@ const zh = {
   'message.edit': '编辑并重发',
 
   'markdown.tableRegion': '数据表格',
-  'markdown.tableScrollHint': '表格较宽，可左右滑动查看完整内容',
+  'markdown.tableScrollHint': '表格较宽，可左右滑动或滚轮滚动查看',
+  'markdown.tableScrollLeft': '向左滚动表格',
+  'markdown.tableScrollRight': '向右滚动表格',
 
   'run.title': '执行记录',
   'run.retry': '重新生成这条回答',
@@ -357,6 +373,7 @@ const en: Record<MessageKey, string> = {
   'artifact.hint': 'Files stay in your Downloads folder; only their names are recorded here.',
 
   'file.previewTitle': 'Preview: {name}',
+  'file.undoEdit': 'Undo last edit',
   'file.previewBinary': 'This file is not plain text, so it cannot be previewed.',
   'file.previewFailed': 'Could not read the file; access may have expired, so bind it again.',
   'file.previewTruncated': 'Showing the first {lines} of {total} lines.',
@@ -376,6 +393,27 @@ const en: Record<MessageKey, string> = {
   'sidepanel.awaitingConfirmation': 'Awaiting confirmation: ',
   'sidepanel.run': 'Run',
   'sidepanel.deny': 'Deny',
+  'sidepanel.saveAs': 'Save as new file',
+  'sidepanel.overwriteOriginal': 'Overwrite original',
+  'sidepanel.saveAsHint':
+    '"Overwrite original" replaces the bound file; the previous content can be undone in this session.',
+  'sidepanel.authorizeWrite': 'Allow and authorize write',
+  'sidepanel.writePermissionRetry':
+    'Write permission is not active yet. Click "Allow and authorize write" again.',
+  'sidepanel.writePermissionDenied':
+    'Write permission was denied. Allow file access in site settings, then rebind the file.',
+  'sidepanel.writePermissionMissing':
+    'The file handle is no longer available. Rebind the file.',
+  'sidepanel.confirmEditDocx':
+    '"{file}": {count} document operation(s) — choose how to save',
+  'sidepanel.confirmEditXlsx':
+    '"{file}": will modify sheet "{sheet}" — choose how to save',
+  'sidepanel.confirmCreate': 'Will create "{file}" in Downloads',
+  'sidepanel.confirmWriteFile':
+    'Will write "{file}"; the browser may ask you to authorize writing.',
+  'sidepanel.confirmUndo':
+    '"{file}" will be restored to its content before the last overwrite; write authorization is required.',
+  'sidepanel.undoDone': 'Restored "{file}" to its previous content',
   'sidepanel.noProviderTitle': 'No model provider configured',
   'sidepanel.openSettings': 'Open settings',
   'sidepanel.emptyChatTitle': 'Start a new task',
@@ -544,6 +582,8 @@ const en: Record<MessageKey, string> = {
 
   'markdown.tableRegion': 'Data table',
   'markdown.tableScrollHint': 'Wide table — scroll sideways to see the rest',
+  'markdown.tableScrollLeft': 'Scroll table left',
+  'markdown.tableScrollRight': 'Scroll table right',
 
   'run.title': 'Run',
   'run.retry': 'Regenerate this answer',

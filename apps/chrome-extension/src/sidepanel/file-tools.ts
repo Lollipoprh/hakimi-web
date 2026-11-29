@@ -4,9 +4,16 @@
 // - 工具只接受文件名（file_name），引用用户在侧边栏已绑定的文件，不接受路径。
 // - 读取是只读工具，不弹确认；写入是副作用工具，走 requiresConfirmation 流程。
 // - 绑定时已获用户授权，读写不再重复校验权限；句柄失效（文件被移动/删除）时直接报错。
-// - 仅支持纯文本格式；二进制格式（.docx/.pdf/.xlsx 等）会被拒绝。
+// - read_file/write_file 只处理纯文本；Word/Excel 由 office-tools.ts 读取，read_file 只负责分流提示。
+// - read_file 按字节窗口分页返回，模型用 nextOffset 自己决定继续读哪一段，不把整文件塞进上下文。
 
 import type { AgentTool, JsonSchema, ToolResult } from 'agent-core'
+import {
+  detectFormat,
+  FILE_SIGNATURES,
+  MAX_OFFICE_FILE_BYTES,
+  type OfficeFormat,
+} from 'office-parser'
 import {
   getFileHandle,
   listBoundFiles,
@@ -65,6 +72,12 @@ const EMPTY_PARAMS: JsonSchema = {
   additionalProperties: false,
 }
 
+/** read_file 单次返回的字符窗口：默认 8k，硬上限 12k；20k 仍由 buildToolContent 兜底 */
+export const DEFAULT_TEXT_WINDOW_CHARS = 8_000
+export const MAX_TEXT_WINDOW_CHARS = 12_000
+/** UTF-8 单字符最多 4 字节，字符窗口按这个上界换算字节预算 */
+const MAX_UTF8_BYTES_PER_CHAR = 4
+
 function getExtension(name: string): string {
   const dot = name.lastIndexOf('.')
   return dot >= 0 ? name.slice(dot).toLowerCase() : ''
@@ -105,6 +118,10 @@ export function mimeForDownload(name: string): string {
       return 'text/javascript'
     case '.svg':
       return 'image/svg+xml'
+    case '.docx':
+      return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+    case '.xlsx':
+      return 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
     default:
       // .log / .yml / .py / .ts / 无扩展名……：让 Chrome 原样保留文件名
       return 'application/octet-stream'
@@ -117,12 +134,14 @@ function isTextFile(name: string): boolean {
   return ext === '' || TEXT_EXTENSIONS.has(ext)
 }
 
-/** 按会话 + 文件名取已绑定文件，统一处理未绑定 / 句柄失效 / 非文本三类错误 */
-async function resolveBoundFile(
+type ResolvedBoundFile = { file: File; handle: FileSystemFileHandle }
+
+/** 只负责定位绑定文件；文本白名单由 resolveBoundFile 单独处理，Office 工具不得复用它 */
+async function findBoundFile(
   sessionId: string,
   fileName: string,
   action: string,
-): Promise<{ file: File; handle: FileSystemFileHandle } | ToolResult> {
+): Promise<ResolvedBoundFile | ToolResult> {
   const handle = await getFileHandle(sessionId, fileName)
   if (!handle) {
     return {
@@ -132,9 +151,8 @@ async function resolveBoundFile(
     }
   }
 
-  let file: File
   try {
-    file = await handle.getFile()
+    return { file: await handle.getFile(), handle }
   } catch {
     return {
       ok: false,
@@ -142,22 +160,95 @@ async function resolveBoundFile(
       message: `文件「${fileName}」无法${action}，可能已被移动或删除。请提醒用户解绑后重新添加该文件`,
     }
   }
+}
 
-  if (!isTextFile(file.name)) {
+function rejectNonTextFile(file: File, action: string): ToolResult {
+  return {
+    ok: false,
+    code: 'unsupported_page',
+    message: `文件「${file.name}」不是纯文本格式，暂不支持${action}（仅支持 .txt/.md/.json/.csv/代码文件等文本格式）`,
+  }
+}
+
+/** 写入仍沿用原文本白名单，不能因新增 Office 读取工具而允许写回二进制文档 */
+async function resolveBoundFile(
+  sessionId: string,
+  fileName: string,
+  action: string,
+): Promise<ResolvedBoundFile | ToolResult> {
+  const resolved = await findBoundFile(sessionId, fileName, action)
+  if (!isResolved(resolved)) return resolved
+  return isTextFile(resolved.file.name) ? resolved : rejectNonTextFile(resolved.file, action)
+}
+
+function isResolved(result: ResolvedBoundFile | ToolResult): result is ResolvedBoundFile {
+  return 'file' in result
+}
+
+const OFFICE_EXTENSIONS: Readonly<Record<string, OfficeFormat>> = {
+  '.doc': 'doc',
+  '.docx': 'docx',
+  '.docm': 'docx',
+  '.xls': 'xls',
+  '.xlsx': 'xlsx',
+  '.xlsm': 'xlsx',
+}
+
+function hasSignature(bytes: Uint8Array, signature: readonly number[]): boolean {
+  return signature.every((byte, index) => bytes[index] === byte)
+}
+
+function formatMegabytes(bytes: number): string {
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
+/** read_file 只识别需要分流的二进制头，其余内容仍按原来的文本白名单处理 */
+async function inspectBinaryFile(file: File): Promise<ToolResult | null> {
+  const prefix = new Uint8Array(await file.slice(0, 8).arrayBuffer())
+  if (hasSignature(prefix, FILE_SIGNATURES.OLE)) {
     return {
       ok: false,
       code: 'unsupported_page',
-      message: `文件「${file.name}」不是纯文本格式，暂不支持${action}（仅支持 .txt/.md/.json/.csv/代码文件等文本格式）`,
+      message: `文件「${file.name}」是 OLE/Office 二进制文档，read_file 只读取纯文本；请改用 read_office_outline 和 read_office_content`,
+    }
+  }
+  if (hasSignature(prefix, FILE_SIGNATURES.PDF) || hasSignature(prefix, FILE_SIGNATURES.RTF)) {
+    const format = hasSignature(prefix, FILE_SIGNATURES.PDF) ? 'PDF' : 'RTF'
+    return {
+      ok: false,
+      code: 'unsupported_page',
+      message: `暂不支持读取 ${format} 文件「${file.name}」；Office 工具支持 doc/docx/xls/xlsx`,
+    }
+  }
+  if (!hasSignature(prefix, FILE_SIGNATURES.ZIP)) return null
+
+  // ZIP 的条目表在文件尾部，只有 PK 文件才需要读完整字节来判断是否为 OOXML；
+  // 超过 Office 总上限的压缩包直接拒绝，避免为了嗅探把整包读进内存。
+  if (file.size > MAX_OFFICE_FILE_BYTES) {
+    return {
+      ok: false,
+      code: 'unsupported_page',
+      message: `文件「${file.name}」是 ZIP 压缩包，大小 ${formatMegabytes(file.size)}，超过 Office 文件总上限 ${formatMegabytes(MAX_OFFICE_FILE_BYTES)}；read_file 不会整体读取超限的二进制压缩包。如为 Word/Excel 文档，请精简后重新绑定`,
     }
   }
 
-  return { file, handle }
-}
-
-function isResolved(
-  result: { file: File; handle: FileSystemFileHandle } | ToolResult,
-): result is { file: File; handle: FileSystemFileHandle } {
-  return 'file' in result
+  try {
+    const detected = detectFormat(new Uint8Array(await file.arrayBuffer()))
+    if (detected.kind === 'docx' || detected.kind === 'xlsx' || detected.kind === 'encrypted') {
+      return {
+        ok: false,
+        code: 'unsupported_page',
+        message: `文件「${file.name}」是 Office 文档，请改用 read_office_outline 查看结构，再用 read_office_content 按需读取`,
+      }
+    }
+  } catch {
+    // 损坏或受限的 ZIP 在这里仍按普通二进制拒绝，具体解析原因由 Office 工具报告。
+  }
+  return {
+    ok: false,
+    code: 'unsupported_page',
+    message: `文件「${file.name}」是不受支持的 ZIP 二进制文件，并非可识别的 Word/Excel 文档`,
+  }
 }
 
 /**
@@ -208,11 +299,15 @@ function sanitizeStem(text: string): string {
 
 /**
  * 决定最终写盘的文件名：
- * - 没写扩展名时补 `.md` —— 模型导出文本时最常要的就是 Markdown；
+ * - 没写扩展名时补 `defaultExtension`（文本默认 `.md`，Office 写工具传 `.docx` / `.xlsx`）；
  * - 通用名（“下载”/“export”…）换成会话标题，避免下载目录里堆满“下载.md”。
  * 返回 null 表示文件名不可用。
  */
-export function resolveDownloadName(raw: string, sessionTitle?: string): string | null {
+export function resolveDownloadName(
+  raw: string,
+  sessionTitle?: string,
+  defaultExtension = '.md',
+): string | null {
   const sanitized = sanitizeDownloadName(raw)
   if (!sanitized) return null
 
@@ -229,7 +324,7 @@ export function resolveDownloadName(raw: string, sessionTitle?: string): string 
       ? title
       : stem || title || 'export'
 
-  return `${directory}${nextStem}${extension || '.md'}`
+  return `${directory}${nextStem}${extension || defaultExtension}`
 }
 
 /** 把文本编码成 data URL；用 data URL 而不是 blob URL，避免下载期间 object URL 被回收 */
@@ -246,7 +341,15 @@ function textToDataUrl(text: string, mime: string): { url: string; byteLength: n
 }
 
 /** 本工具发起的下载：等待 onDeterminingFilename 给它们改名 */
-const pendingDownloads: Array<{ url: string; filename: string }> = []
+type DownloadConflictAction = 'uniquify' | 'overwrite'
+
+interface PendingDownload {
+  url: string
+  filename: string
+  conflictAction: DownloadConflictAction
+}
+
+const pendingDownloads: PendingDownload[] = []
 let downloadNameListenerReady = false
 
 /**
@@ -269,14 +372,18 @@ function ensureDownloadNameListener(): void {
       return
     }
     const [entry] = pendingDownloads.splice(index, 1)
-    suggest({ filename: entry.filename, conflictAction: 'overwrite' })
+    suggest({ filename: entry.filename, conflictAction: entry.conflictAction })
   })
 }
 
 /** 通过 chrome.downloads 写文件，无需用户手势 */
-function startDownload(url: string, filename: string): Promise<number> {
+function startDownload(
+  url: string,
+  filename: string,
+  conflictAction: DownloadConflictAction,
+): Promise<number> {
   ensureDownloadNameListener()
-  const entry = { url, filename }
+  const entry = { url, filename, conflictAction }
   pendingDownloads.push(entry)
   // 监听器没触发（或下载直接失败）时清掉，避免长 data URL 长期占内存
   window.setTimeout(() => {
@@ -285,7 +392,7 @@ function startDownload(url: string, filename: string): Promise<number> {
   }, 30_000)
   return new Promise((resolve, reject) => {
     chrome.downloads.download(
-      { url, filename, conflictAction: 'overwrite', saveAs: false },
+      { url, filename, conflictAction, saveAs: false },
       (downloadId) => {
         if (chrome.runtime.lastError || typeof downloadId !== 'number') {
           reject(new Error(chrome.runtime.lastError?.message ?? '下载任务创建失败'))
@@ -320,13 +427,148 @@ function getSavedFileName(downloadId: number): Promise<string | null> {
   })
 }
 
+const MAX_DATA_URL_FALLBACK_BYTES = 8 * 1024 * 1024
+
+function bytesToDataUrl(bytes: Uint8Array, mime: string): string {
+  let binary = ''
+  for (let index = 0; index < bytes.length; index += 1) {
+    binary += String.fromCharCode(bytes[index]!)
+  }
+  return `data:${mime};base64,${btoa(binary)}`
+}
+
+/** 下载完成后回收 blob URL，避免长期占用文件句柄 */
+const pendingObjectUrls = new Map<number, string>()
+let objectUrlCleanupReady = false
+
+function trackObjectUrl(downloadId: number, url: string): void {
+  if (!objectUrlCleanupReady) {
+    objectUrlCleanupReady = true
+    chrome.downloads.onChanged.addListener((delta) => {
+      if (!delta.id || !delta.state) return
+      const objectUrl = pendingObjectUrls.get(delta.id)
+      if (!objectUrl) return
+      if (delta.state.current === 'complete' || delta.state.current === 'interrupted') {
+        URL.revokeObjectURL(objectUrl)
+        pendingObjectUrls.delete(delta.id)
+      }
+    })
+  }
+  pendingObjectUrls.set(downloadId, url)
+}
+
+export interface DownloadedBytes {
+  downloadId: number
+  /** Chrome 实际写下的文件名（可能被下载管理器改写） */
+  filename: string
+  bytes: number
+}
+
+/**
+ * 把二进制内容保存到下载目录。
+ *
+ * 优先用 Blob + object URL：data URL 在二进制上要 base64，体积会膨胀 33%，
+ * 大文件还会撞到 URL 长度上限。只有 Blob 路径失败且内容不大时才退回 data URL。
+ */
+export async function downloadBytes(
+  filename: string,
+  bytes: Uint8Array,
+  mime: string,
+  conflictAction: DownloadConflictAction = 'uniquify',
+): Promise<DownloadedBytes> {
+  let objectUrl: string | null = null
+  try {
+    const copy = new Uint8Array(bytes.byteLength)
+    copy.set(bytes)
+    const blob = new Blob([copy.buffer], { type: mime })
+    objectUrl = URL.createObjectURL(blob)
+    const downloadId = await startDownload(objectUrl, filename, conflictAction)
+    trackObjectUrl(downloadId, objectUrl)
+    const savedName = (await getSavedFileName(downloadId)) ?? filename
+    return { downloadId, filename: savedName, bytes: bytes.byteLength }
+  } catch (error) {
+    if (objectUrl) URL.revokeObjectURL(objectUrl)
+    if (bytes.byteLength > MAX_DATA_URL_FALLBACK_BYTES) throw error
+    const downloadId = await startDownload(
+      bytesToDataUrl(bytes, mime),
+      filename,
+      conflictAction,
+    )
+    const savedName = (await getSavedFileName(downloadId)) ?? filename
+    return { downloadId, filename: savedName, bytes: bytes.byteLength }
+  }
+}
+
+interface TextWindow {
+  content: string
+  startOffset: number
+  endOffset: number
+  nextOffset: number | null
+}
+
+/**
+ * 把字节窗口的末尾裁到完整的 UTF-8 字符边界。
+ *
+ * TextDecoder 对切在多字节字符中间的尾巴会补一个或几个 U+FFFD；若直接把它们
+ * 留给模型，下一页的偏移还会因为“重编码长度”算错而落到半个字符上。
+ */
+function trimIncompleteUtf8Tail(bytes: Uint8Array): number {
+  let index = bytes.length - 1
+  while (index >= 0 && (bytes[index]! & 0xc0) === 0x80) index -= 1
+  if (index < 0) return 0
+  const lead = bytes[index]!
+  const expected = lead >= 0xf0 ? 4 : lead >= 0xe0 ? 3 : lead >= 0xc0 ? 2 : 1
+  return index + expected <= bytes.length ? bytes.length : index
+}
+
+/**
+ * 按字节窗口读取文本文件，不把整文件读进内存。
+ *
+ * 偏移量是**字节**偏移：`File.slice` 只能按字节切，要按字符偏移就得先解码全文，
+ * 大文件会一次性进内存。模型只需要把返回的 `nextOffset` 原样回传，所以字节语义
+ * 对调用方是透明的。
+ */
+async function readTextWindow(
+  file: File,
+  requestedOffset: number,
+  maxChars: number,
+): Promise<TextWindow> {
+  const finiteOffset = Number.isFinite(requestedOffset) ? requestedOffset : 0
+  const startOffset = Math.min(Math.max(0, Math.floor(finiteOffset)), file.size)
+  if (startOffset >= file.size) {
+    return { content: '', startOffset, endOffset: file.size, nextOffset: null }
+  }
+
+  // 4 字节/字符的上界保证窗口里至少有 maxChars 个完整字符；多读 4 字节用于判断
+  // 末尾是否切在多字节字符中间。
+  const byteBudget = Math.min(file.size - startOffset, maxChars * MAX_UTF8_BYTES_PER_CHAR + 4)
+  const raw = new Uint8Array(await file.slice(startOffset, startOffset + byteBudget).arrayBuffer())
+  const completeEnd = trimIncompleteUtf8Tail(raw)
+  // 起点落在字符中间、且整个窗口里没有新的字符起始字节时 trim 返回 0；
+  // 退回整窗口按替换字符解码，避免返回空内容后偏移原地打转（死循环）。
+  const decodableEnd = completeEnd === 0 ? raw.length : completeEnd
+  const text = new TextDecoder('utf-8').decode(raw.subarray(0, decodableEnd))
+  // 按码点切，不能用 slice：slice 按 UTF-16 码元切，会把 emoji 的代理对劈成两半，
+  // 半截代理对重新编码会变成 U+FFFD，下一页的偏移就落到字符中间了。
+  const content = text.length > maxChars ? Array.from(text).slice(0, maxChars).join('') : text
+  // content 一定是合法 UTF-8 前缀，用重新编码的字节数回推真实消费量；
+  // 即使文件里混有非法字节，偏移也只会小幅漂移，不会倒退。
+  const endOffset = Math.min(startOffset + new TextEncoder().encode(content).length, file.size)
+  return {
+    content,
+    startOffset,
+    endOffset,
+    nextOffset: endOffset < file.size ? endOffset : null,
+  }
+}
+
 /** 创建当前会话的文件读写工具集合，在 Side Panel 的 agent loop 中注册 */
 export function createFileTools(sessionId: string): AgentTool[] {
   return [
     {
       name: 'list_bound_files',
       description:
-        'List the local files the user has bound to the current chat session, each with file name, size and last modified time. Call this before read_file or write_file to learn which files are available. Returns an empty list if no file is bound.',
+        'List the local files the user has bound to the current chat session, each with file name, size and last modified time. Office files include kind="office" and a format hint; read them with read_office_outline and read_office_content. Call this before file tools to learn which files are available. Returns an empty list if no file is bound.',
       parameters: EMPTY_PARAMS,
       readOnly: true,
       async execute(): Promise<ToolResult> {
@@ -339,9 +581,13 @@ export function createFileTools(sessionId: string): AgentTool[] {
               '当前会话没有绑定任何本地文件。如需新建文件，可直接调用 download_file 保存到系统下载目录。',
           }
         }
+        const data = files.map((file) => {
+          const format = OFFICE_EXTENSIONS[getExtension(file.name)]
+          return format ? { ...file, kind: 'office' as const, format } : file
+        })
         return {
           ok: true,
-          data: files,
+          data,
           message: `当前会话已绑定 ${files.length} 个文件：${files.map((f) => f.name).join('、')}`,
         }
       },
@@ -349,7 +595,7 @@ export function createFileTools(sessionId: string): AgentTool[] {
     {
       name: 'read_file',
       description:
-        'Read the text content of a bound local file by its file name. Use list_bound_files first to get available file names. Only plain-text files (.txt, .md, .json, .csv, code files, etc.) are supported; binary files like .docx/.pdf/.xlsx are rejected. The full text is returned so the model can analyze it.',
+        'Read a bounded window of a bound local plain-text file. The whole file is never returned: each call returns at most max_chars characters starting at offset (a byte offset; omit it to start at the beginning), and nextOffset tells you where to continue. Read one small window first, continue with offset = nextOffset only while you still need more, and stop as soon as you have what the task needs. Use list_bound_files first to get available file names and sizes. Only plain-text files (.txt, .md, .json, .csv, code files, etc.) are supported. For Word/Excel files, call read_office_outline first and then read_office_content instead. PDF and RTF are not supported.',
       parameters: {
         type: 'object',
         properties: {
@@ -357,21 +603,54 @@ export function createFileTools(sessionId: string): AgentTool[] {
             type: 'string',
             description: 'The name of the bound file, from list_bound_files',
           },
+          offset: {
+            type: 'integer',
+            minimum: 0,
+            description:
+              'Byte offset to start at; omit for the start of the file. Pass the nextOffset returned by the previous read_file call to continue.',
+          },
+          max_chars: {
+            type: 'integer',
+            minimum: 1,
+            maximum: MAX_TEXT_WINDOW_CHARS,
+            description: `Maximum characters to return (default ${DEFAULT_TEXT_WINDOW_CHARS})`,
+          },
         },
         required: ['file_name'],
         additionalProperties: false,
       },
       readOnly: true,
       async execute(args): Promise<ToolResult> {
-        const resolved = await resolveBoundFile(sessionId, String(args.file_name), '读取')
+        const resolved = await findBoundFile(sessionId, String(args.file_name), '读取')
         if (!isResolved(resolved)) return resolved
 
         const { file } = resolved
-        const content = await file.text()
+        const binaryResult = await inspectBinaryFile(file)
+        if (binaryResult) return binaryResult
+        if (!isTextFile(file.name)) return rejectNonTextFile(file, '读取')
+
+        const requestedOffset = typeof args.offset === 'number' ? args.offset : 0
+        const requestedChars =
+          typeof args.max_chars === 'number' && Number.isFinite(args.max_chars)
+            ? args.max_chars
+            : DEFAULT_TEXT_WINDOW_CHARS
+        const maxChars = Math.min(MAX_TEXT_WINDOW_CHARS, Math.max(1, Math.floor(requestedChars)))
+        const window = await readTextWindow(file, requestedOffset, maxChars)
+        const atEnd = window.nextOffset === null
+
         return {
           ok: true,
-          data: { name: file.name, size: file.size, content },
-          message: `已读取文件「${file.name}」，共 ${file.size} 字节`,
+          data: {
+            name: file.name,
+            size: file.size,
+            offset: window.startOffset,
+            endOffset: window.endOffset,
+            content: window.content,
+            ...(atEnd ? {} : { truncated: true, nextOffset: window.nextOffset }),
+          },
+          message: atEnd
+            ? `已读取文件「${file.name}」第 ${window.startOffset}–${window.endOffset} 字节（共 ${file.size} 字节），已到文末`
+            : `已读取文件「${file.name}」第 ${window.startOffset}–${window.endOffset} 字节（共 ${file.size} 字节）；用 offset = ${window.nextOffset} 继续读取后续内容`,
         }
       },
     },
@@ -400,6 +679,8 @@ export function createFileTools(sessionId: string): AgentTool[] {
         additionalProperties: false,
       },
       requiresConfirmation: true,
+      alwaysConfirm: true,
+      requiresFileWritePermission: true,
       async execute(args): Promise<ToolResult> {
         const content = String(args.content)
         const mode = args.mode === 'append' ? 'append' : 'overwrite'
@@ -480,7 +761,7 @@ export function createFileTools(sessionId: string): AgentTool[] {
 
         try {
           const { url, byteLength } = textToDataUrl(content, mimeForDownload(safeName))
-          const downloadId = await startDownload(url, safeName)
+          const downloadId = await startDownload(url, safeName, 'overwrite')
           // Chrome（或别的下载管理器扩展）可能改写文件名，以磁盘上的实际名字为准
           const savedName = (await getSavedFileName(downloadId)) ?? safeName
           // 只在会话里记一条元数据；文件本体已经在下载目录，不重复存

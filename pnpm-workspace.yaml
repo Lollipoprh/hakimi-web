@@ -6,3 +6,6 @@ packages:
 # esbuild 下载平台二进制，必须允许
 allowBuilds:
   esbuild: true
+
+minimumReleaseAgeExclude:
+  - docx@9.16.2

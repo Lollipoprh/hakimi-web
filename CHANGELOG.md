@@ -8,6 +8,31 @@ and version numbers follow [Semantic Versioning](https://semver.org/).
 本文件记录 Web Chat Helper 的所有重要变更。格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.0.2] - 2026-11-29
+
+### Added / 新增
+
+- **Office document writing** — new `create_docx` and `create_xlsx` tools turn Markdown or sheet data
+  into downloadable Word/Excel files without a backend.
+  **Office 文档生成** —— 新增 `create_docx` 与 `create_xlsx`，把 Markdown 或二维表直接生成可下载的 Word/Excel 文件。
+- **In-place Office editing** — `edit_docx` and `edit_xlsx` change text, paragraphs, table cells,
+  cell values and appended rows on files the user has bound. Only the affected OOXML part is rewritten,
+  so images, charts, macros and other embedded objects are preserved.
+  **Office 原地编辑** —— `edit_docx` 与 `edit_xlsx` 可修改已绑定文件的文字、段落、表格单元格、单元格值与追加行；
+  只重写受影响的 OOXML part，图片、图表、宏等对象保持不变。
+- **Save-as or overwrite, plus one-step undo** — edit confirmations let the user choose a new download
+  or overwrite the bound file; overwrites keep an in-memory snapshot so `undo_document_edit` (and the
+  preview dialog) can restore the previous content while the side panel stays open.
+  **另存或覆盖，并支持一步撤销** —— 编辑确认条可选择另存为新文件或覆盖原文件；覆盖会在内存保留快照，
+  侧边栏未关闭时可用 `undo_document_edit` 或预览对话框恢复上一版内容。
+
+### Fixed / 修复
+
+- **Write permission is requested at the right time** — `readwrite` access is requested inside the
+  confirmation click, with retry guidance when the prompt is not granted and clear messages when the
+  handle has expired.
+  **写入权限在正确时机申请** —— 在确认点击内申请 `readwrite`；授权未完成时提示重试，句柄失效时提示重新绑定。
+
 ## [1.0.1] - 2026-11-26
 
 ### Added / 新增
@@ -464,7 +489,8 @@ model continues decision or gives the final answer.
   may still change. Check future release notes before upgrading.
   首个版本，供应商配置结构、跨上下文消息协议与工具参数仍可能调整，升级前请留意后续变更说明。
 
-[Unreleased]: https://github.com/Lollipoprh/web-chat-helper/compare/v1.0.1...HEAD
+[Unreleased]: https://github.com/Lollipoprh/web-chat-helper/compare/v1.0.2...HEAD
+[1.0.2]: https://github.com/Lollipoprh/web-chat-helper/releases/tag/v1.0.2
 [1.0.1]: https://github.com/Lollipoprh/web-chat-helper/releases/tag/v1.0.1
 [1.0.0]: https://github.com/Lollipoprh/web-chat-helper/releases/tag/v1.0.0
 [0.1.6]: https://github.com/Lollipoprh/web-chat-helper/releases/tag/v0.1.6
