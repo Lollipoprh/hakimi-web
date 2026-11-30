@@ -16,6 +16,17 @@ export const MULTIMODAL_PROVIDERS_KEY = 'multimodalProviders'
  */
 export const UNSAFE_SKIP_CONFIRM_KEY = 'unsafeSkipConfirm'
 export const AGENT_LIMITS_KEY = 'agentLimits'
+/**
+ * 输入区「自动识别媒体」勾选的媒体类型。
+ * 勾选表示允许主模型在任务需要时主动读取该类型；未勾选不取消工具，
+ * 只是限制为「用户明确要求读取时才可以读」。
+ */
+export const MEDIA_RECOGNITION_KINDS_KEY = 'mediaRecognitionKinds'
+
+export type MediaRecognitionKind = 'image' | 'audio'
+
+/** 默认两项都开启，保持升级前「识别工具可用」的行为 */
+const DEFAULT_MEDIA_RECOGNITION_KINDS: readonly MediaRecognitionKind[] = ['image', 'audio']
 
 export async function loadProviders(): Promise<ProviderConfig[]> {
   const stored = await chrome.storage.local.get(PROVIDERS_STORAGE_KEY)
@@ -142,6 +153,28 @@ export async function loadSkipConfirm(): Promise<boolean> {
 /** 写入副作用动作的确认豁免开关 */
 export async function saveSkipConfirm(skip: boolean): Promise<void> {
   await chrome.storage.local.set({ [UNSAFE_SKIP_CONFIRM_KEY]: skip })
+}
+
+/** 读取自动识别媒体的类型；未配置时默认图片与音频都开启 */
+export async function loadMediaRecognitionKinds(): Promise<MediaRecognitionKind[]> {
+  const stored = await chrome.storage.local.get(MEDIA_RECOGNITION_KINDS_KEY)
+  const raw = stored[MEDIA_RECOGNITION_KINDS_KEY]
+  if (!Array.isArray(raw)) return [...DEFAULT_MEDIA_RECOGNITION_KINDS]
+  return normalizeMediaRecognitionKinds(raw)
+}
+
+/** 写入自动识别媒体的类型；丢弃非法值并按固定顺序存盘 */
+export async function saveMediaRecognitionKinds(
+  kinds: readonly MediaRecognitionKind[],
+): Promise<void> {
+  await chrome.storage.local.set({
+    [MEDIA_RECOGNITION_KINDS_KEY]: normalizeMediaRecognitionKinds(kinds),
+  })
+}
+
+function normalizeMediaRecognitionKinds(raw: readonly unknown[]): MediaRecognitionKind[] {
+  const picked = new Set(raw)
+  return DEFAULT_MEDIA_RECOGNITION_KINDS.filter((kind) => picked.has(kind))
 }
 
 /**

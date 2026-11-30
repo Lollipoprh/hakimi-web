@@ -236,6 +236,8 @@ Base URL 的站点权限与 API Key 加密沿用供应商面板已有实现（`r
 
 ## 6. 会话级媒体识别开关
 
+> **实现落地（2026-11）**：实际交付的是输入区「自动识别媒体」上拉多选（图片 / 音频），状态全局保存在 `chrome.storage.local` 的 `MEDIA_RECOGNITION_KINDS_KEY`，默认两项都开启。勾选表示允许主模型在任务需要时主动读取该类型；未勾选不取消工具，只限制为「用户明确要求读取时才可以读」。`buildMediaInstruction` 在 `SYSTEM_PROMPT` 之后追加一段 system 消息，分别说明哪些类型可主动读取、哪些仅在用户点名时读取，并强调系统从不自动读取；勾选但未配置可用模型时注入「请提示用户配置对应多模态供应商」。工具注册只看能力与配置（`read_page_media` / `recognize_image` / `recognize_audio`），与勾选状态无关。下文 §6.1–§6.2 的会话级开关 + 上下文条 chip / popover 方案未采用，保留仅作设计记录。
+
 ### 6.1 状态
 
 放在 `SessionRecord` 上，而不是全局：
