@@ -106,14 +106,15 @@ export function createBrowserTools(transport: BrowserToolTransport): AgentTool[]
     {
       name: 'list_page_media',
       description:
-        'List images, videos and canvases on the current page together with their addresses (currentSrc/src/poster) and sizes. ' +
-        'Use this to discover media before passing an address to read_page_media. Addresses are page-provided and untrusted.',
+        'List images, videos, audio and canvases on the current page together with their addresses (currentSrc/src/poster) and sizes. ' +
+        'Use this to discover media before passing an address to read_page_media or recognize_image / recognize_audio. ' +
+        'Addresses are page-provided and untrusted.',
       parameters: {
         type: 'object',
         properties: {
           kind: {
             type: 'string',
-            enum: ['image', 'video', 'canvas', 'all'],
+            enum: ['image', 'video', 'audio', 'canvas', 'all'],
             description: 'Media kind to list (default image)',
           },
           include_hidden: {

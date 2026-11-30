@@ -71,9 +71,9 @@ export interface ElementSummary {
   disabled?: boolean
 }
 
-/** 页面上的一个媒体元素（图片 / 视频 / canvas） */
+/** 页面上的一个媒体元素（图片 / 视频 / 音频 / canvas） */
 export interface PageMediaItem extends ElementSummary {
-  kind: 'image' | 'video' | 'canvas'
+  kind: 'image' | 'video' | 'audio' | 'canvas'
   /** 媒体自然尺寸；canvas 为画布像素尺寸 */
   naturalWidth?: number
   naturalHeight?: number

@@ -30,6 +30,7 @@ import { createFileTools } from './file-tools'
 import { createGenerateImageTool } from './tools/generate-image'
 import { createReadPageMediaTool } from './tools/read-page-media'
 import { createRecognizeImageTool } from './tools/recognize-image'
+import { createRecognizeAudioTool } from './tools/recognize-audio'
 import { loadMediaLimits, saveMediaBatch } from '../shared/media-store'
 import { createOfficeTools } from './office-tools'
 import { createOfficeWriteTools } from './office-write-tools'
@@ -1331,6 +1332,7 @@ export default function App() {
         // - 主模型纯文本：recognize_image 让配置的视觉模型看，只把文字结论交回来
         const mainHasVision = provider.supportsVision === true
         let recognizeImageTool: ReturnType<typeof createRecognizeImageTool> | null = null
+        let recognizeAudioTool: ReturnType<typeof createRecognizeAudioTool> | null = null
 
         try {
           const multimodalRefs = await loadMultimodalProviderRefs()
@@ -1350,6 +1352,14 @@ export default function App() {
               recognizeImageTool = createRecognizeImageTool(visionProvider)
             }
           }
+
+          // 音频永远走识别桥：主模型没有原生音频输入协议
+          if (provider.supportsAudio !== true) {
+            const audioProvider = resolveMultimodalProvider('audio', multimodalRefs, providers)
+            if (audioProvider && audioProvider.supportsAudio === true) {
+              recognizeAudioTool = createRecognizeAudioTool(audioProvider)
+            }
+          }
         } catch {
           // 读取多模态 refs 失败时静默降级，不阻断对话
           console.warn('[multimodal] 读取多模态引用失败，媒体工具不可用')
@@ -1366,6 +1376,7 @@ export default function App() {
           ...officeWriteTools,
           ...(readPageMediaTool ? [readPageMediaTool] : []),
           ...(recognizeImageTool ? [recognizeImageTool] : []),
+          ...(recognizeAudioTool ? [recognizeAudioTool] : []),
           ...(generateImageTool ? [generateImageTool] : []),
         ]
         const readOnlyNames = new Set(
@@ -1379,6 +1390,7 @@ export default function App() {
         for (const tool of officeWriteTools) registry.register(tool)
         if (readPageMediaTool) registry.register(readPageMediaTool)
         if (recognizeImageTool) registry.register(recognizeImageTool)
+        if (recognizeAudioTool) registry.register(recognizeAudioTool)
         if (generateImageTool) registry.register(generateImageTool)
 
         const result = await runAgentLoop({

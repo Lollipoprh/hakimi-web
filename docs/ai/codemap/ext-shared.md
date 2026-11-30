@@ -85,7 +85,7 @@ used by: `apps/chrome-extension/src/options/App.tsx`, `apps/chrome-extension/src
 - :23 — `MESSAGE_TYPES`
 - :63 — `BROWSER_ACTION_MESSAGE_TYPES`
 imports: `browser-tools`
-used by: `apps/chrome-extension/src/background/index.ts`, `apps/chrome-extension/src/content/index.ts`, `apps/chrome-extension/src/shared/browser-transport.ts`, `apps/chrome-extension/src/sidepanel/App.tsx`, `apps/chrome-extension/src/sidepanel/tools/read-page-media.ts`, `apps/chrome-extension/src/sidepanel/tools/recognize-image.ts`
+used by: `apps/chrome-extension/src/background/index.ts`, `apps/chrome-extension/src/content/index.ts`, `apps/chrome-extension/src/shared/browser-transport.ts`, `apps/chrome-extension/src/sidepanel/App.tsx`, `apps/chrome-extension/src/sidepanel/tools/read-page-media.ts`, `apps/chrome-extension/src/sidepanel/tools/recognize-audio.ts`, `apps/chrome-extension/src/sidepanel/tools/recognize-image.ts`
 
 ## src/shared/local-db.ts (121 lines)
 - :5 — `LOCAL_DB_NAME`
