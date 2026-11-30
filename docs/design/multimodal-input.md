@@ -1050,14 +1050,14 @@ if (!db.objectStoreNames.contains(ATTACHMENT_STORE)) {
 
 | 范围 | 上限 | 超限行为 |
 | --- | --- | --- |
-| 单会话图片 | 设置项 `maxImagesPerSession`（默认 24 张）/ 硬上限 96MB | 删除最旧的图片 Blob（保留缩略图与消息引用） |
+| 单会话图片 | 设置项 `mediaSaveLimits.images`（默认 50 张，界面文案「每会话图片上限」）/ 硬上限 96MB | 删除最旧的图片 Blob 与缩略图，消息条目改写为 `missing`，气泡与模型上下文都显示 `[文件名.后缀]` |
 | 单会话音频 | 设置项 `maxAudioPerSession`（默认 10 段）/ 硬上限 120MB | 见双模型方案 §11；删除最旧的音频 Blob |
 | 全局图片总数 | 设置项 `maxImagesTotal`（默认 200 张） | 跨会话按 `createdAt` 删除最旧图片 Blob |
 | 全局音频总数 | 设置项 `maxAudioTotal`（默认 50 段） | 跨会话删除最旧音频 Blob |
 | 全局媒体 | 300MB | 按 `lastUsedAt` LRU 删除最旧的 Blob |
 | 浏览器配额 | `navigator.storage.estimate()` 使用率 >80% | 先清最旧媒体，仍不够则拒绝新写入并提示 |
 
-图片 / 音频数量上限在设置 → 通用 →「媒体保存」中配置；每会话上限与全局总数上限同时生效，全局优先。设置变更后当前会话立即裁剪，其他会话在下次打开或启动空闲任务中裁剪。
+图片 / 音频数量上限在设置 → 通用 →「媒体保存」中配置；本期图片按**单会话上限**裁剪（用户上传与模型产出共用），全局图片总数上限暂不启用。设置变更后当前会话立即裁剪，其他会话在下次写入时裁剪。
 
 清理时机：
 
@@ -1399,7 +1399,7 @@ OpenAI 兼容层（chat.completions）中，支持图片生成的供应商（gpt
 }
 ```
 
-部分供应商也可能返回远程 URL（`image_url.url = "https://...png"`），v1 只支持 data URL。远程 URL 降级为「请在新标签页中打开：[link]」，不自动下载。
+部分供应商也可能返回远程 URL（`image_url.url = "https://...png"`）。远程 URL **直接渲染**（`<img referrerPolicy="no-referrer" loading="lazy">`，加载失败降级为链接），不自动下载、不写入媒体仓，消息里只保留 URL。
 
 #### 12.2.2 客户端解析
 
@@ -1435,7 +1435,7 @@ export interface ChatResult {
   type === 'text' → 拼接进 content 字符串（现有逻辑）
   type === 'image_url' → 提取 image_url.url
     → data URL 格式：解析 mimeType + base64 → 归一化（图片管线 §5）
-    → 非 data URL：降级为「请打开此链接查看图片：${url}」
+    → http(s) URL：保留为 remote 引用，交给 MessageImages / Markdown 直接渲染
 ```
 
 #### 12.2.3 图片管线复用

@@ -89,6 +89,8 @@ export async function runAgentLoop(options: AgentRunOptions): Promise<AgentRunRe
   const mediaMessages = new Set<ChatMessage>()
   /** 需要宿主保存到媒体库的结果（只有显式声明 persist 的工具与模型自产图片） */
   const collectedMedia: AgentMediaItem[] = []
+  /** 模型直接返回的远程图片链接，只交给界面渲染 */
+  const collectedRemoteImages: string[] = []
 
   let rounds = 0
   let finalText = ''
@@ -106,6 +108,7 @@ export async function runAgentLoop(options: AgentRunOptions): Promise<AgentRunRe
     // 结束后释放媒体字节：只留占位文本，避免 base64 被宿主持久化
     messages: releaseMedia(messages, mediaMessages),
     ...(collectedMedia.length > 0 ? { media: collectedMedia } : {}),
+    ...(collectedRemoteImages.length > 0 ? { remoteImages: collectedRemoteImages } : {}),
     ...(hasUsage ? { usage: { ...usage } } : {}),
     ...(lastPromptTokens !== undefined ? { lastPromptTokens } : {}),
     ...extra,
@@ -154,6 +157,9 @@ export async function runAgentLoop(options: AgentRunOptions): Promise<AgentRunRe
         dataUrl: image.dataUrl,
         source: 'generated',
       })
+    }
+    for (const url of result.remoteImages) {
+      if (!collectedRemoteImages.includes(url)) collectedRemoteImages.push(url)
     }
 
     if (result.usage) {

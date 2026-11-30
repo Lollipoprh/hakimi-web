@@ -5,6 +5,7 @@
 
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { useI18n } from '../shared/useI18n'
+import { isRenderableImageUrl } from '../shared/message-image'
 import { Icon } from './Icon'
 import { Tooltip } from './Tooltip'
 import { color, fontSize, fontWeight, radius, space } from './tokens'
@@ -462,10 +463,50 @@ function renderInline(tokens: InlineToken[]): ReactNode {
         ) : (
           <span key={index}>{token.text}</span>
         )
+      case 'image':
+        return isRenderableImageUrl(token.src) ? (
+          <MarkdownImage key={index} src={token.src} alt={token.alt} />
+        ) : (
+          <span key={index}>{token.alt || token.src}</span>
+        )
       default:
         return <span key={index}>{token.text}</span>
     }
   })
+}
+
+/** 模型回复里的图片：data URL 直接渲染，https 远程图只做展示（不下载、不带 referrer） */
+function MarkdownImage({ src, alt }: { src: string; alt: string }) {
+  const [failed, setFailed] = useState(false)
+
+  if (failed) {
+    if (/^https?:\/\//i.test(src)) {
+      return (
+        <a href={src} target="_blank" rel="noreferrer noopener" style={{ color: color.primary, textDecoration: 'underline' }}>
+          {alt || src}
+        </a>
+      )
+    }
+    return <span>{alt || '图片加载失败'}</span>
+  }
+
+  return (
+    <img
+      src={src}
+      alt={alt}
+      loading="lazy"
+      decoding="async"
+      referrerPolicy="no-referrer"
+      onError={() => setFailed(true)}
+      style={{
+        display: 'block',
+        maxWidth: '100%',
+        height: 'auto',
+        margin: `${space.xs}px 0`,
+        borderRadius: radius.md,
+      }}
+    />
+  )
 }
 
 const paragraphStyle: CSSProperties = {

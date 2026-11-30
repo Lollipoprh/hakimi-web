@@ -28,6 +28,7 @@ export type IconName =
   | 'arrow-up'
   | 'globe'
   | 'file'
+  | 'image'
   | 'copy'
   | 'pencil'
   | 'paperclip'
@@ -79,6 +80,11 @@ const ICONS: Record<IconName, Shape[]> = {
     { t: 'rect', x: 2, y: 3, w: 20, h: 14, rx: 2 },
     { t: 'line', x1: 8, y1: 21, x2: 16, y2: 21 },
     { t: 'line', x1: 12, y1: 17, x2: 12, y2: 21 },
+  ],
+  image: [
+    { t: 'rect', x: 3, y: 3, w: 18, h: 18, rx: 2 },
+    { t: 'circle', cx: 8.5, cy: 8.5, r: 1.5 },
+    { t: 'path', d: 'm21 15-5-5L5 21' },
   ],
   sun: [
     { t: 'circle', cx: 12, cy: 12, r: 4 },

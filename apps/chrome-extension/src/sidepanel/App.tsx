@@ -4,6 +4,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ClipboardEvent,
   type DragEvent,
   type KeyboardEvent,
 } from 'react'
@@ -31,7 +32,16 @@ import { createGenerateImageTool } from './tools/generate-image'
 import { createReadPageMediaTool } from './tools/read-page-media'
 import { createRecognizeImageTool } from './tools/recognize-image'
 import { createRecognizeAudioTool } from './tools/recognize-audio'
-import { loadMediaLimits, saveMediaBatch } from '../shared/media-store'
+import { deleteSessionMedia, loadMediaLimits } from '../shared/media-store'
+import { MAX_IMAGES_PER_MESSAGE, type MessageImage } from '../shared/message-image'
+import {
+  ImagePipelineError,
+  prepareImageFile,
+  remainingImageSlots,
+  type PreparedImage,
+} from '../shared/image-pipeline'
+import { persistMessageImages, toEphemeralImage } from '../shared/session-images'
+import { buildHistoryMessages, buildUserContent, prepareAssistantImages } from './chat-images'
 import { createOfficeTools } from './office-tools'
 import { createOfficeWriteTools } from './office-write-tools'
 import {
@@ -281,6 +291,13 @@ interface UiMessage {
   taskId?: string
   /** 指令回执等仅存在于前端的提示，刷新即消失，且永不进入模型请求 */
   kind?: 'notice'
+  /** 消息附带的图片（用户上传 / 助手生成 / 远程链接） */
+  images?: MessageImage[]
+}
+
+interface DraftImage {
+  key: string
+  prepared: PreparedImage
 }
 
 export default function App() {
@@ -301,6 +318,8 @@ export default function App() {
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null)
   const [view, setView] = useState<'chat' | 'history'>('chat')
   const [input, setInput] = useState('')
+  // 输入区草稿图片：发送后清空，未发送前可逐张移除
+  const [draftImages, setDraftImages] = useState<DraftImage[]>([])
   const [generating, setGenerating] = useState(false)
   // `/` 指令补全：Esc 关闭后保持关闭，直到输入再次变化
   const [slashMenuDismissed, setSlashMenuDismissed] = useState(false)
@@ -317,11 +336,8 @@ export default function App() {
     useState<AgentCheckpointRecord | null>(null)
   // 是否全局跳过副作用动作的用户确认（风险自担）
   const [skipConfirm, setSkipConfirm] = useState(false)
-  // 「自动识别媒体」勾选的类型：勾选允许主模型主动读取，未勾选仍需用户明确要求
-  const [mediaRecognitionKinds, setMediaRecognitionKinds] = useState<MediaRecognitionKind[]>([
-    'image',
-    'audio',
-  ])
+  // 「自动识别媒体」勾选的类型：默认全关，勾选后才允许主模型主动读取
+  const [mediaRecognitionKinds, setMediaRecognitionKinds] = useState<MediaRecognitionKind[]>([])
   // 应用级 Agent 限额；Side Panel 启动时从 chrome.storage.local 读取，实时响应设置页改动
   const [agentLimits, setAgentLimits] = useState<{
     maxRounds: number
@@ -619,7 +635,11 @@ export default function App() {
     setPendingConfirmation(null)
     setTokenUsage({ inputTokens: 0, outputTokens: 0 })
     setContextTokens(0)
-    await Promise.all([clearSessionMessages(activeSessionId), clearAgentCheckpoint()])
+    await Promise.all([
+      clearSessionMessages(activeSessionId),
+      clearAgentCheckpoint(),
+      deleteSessionMedia(activeSessionId),
+    ])
     setInterruptedCheckpoint(null)
     void refreshSessions()
   }, [activeSessionId, generating, refreshSessions, t])
@@ -639,6 +659,7 @@ export default function App() {
         ])
         const target = sessions.find((session) => session.sessionId === sessionId)
         setMessages(stored.map(toUiMessage))
+        setDraftImages([])
         setBoundFiles(files)
         setTokenUsage({
           inputTokens: target?.inputTokens ?? 0,
@@ -667,6 +688,7 @@ export default function App() {
       await saveActiveSessionId(session.sessionId)
       setMessages([])
       setBoundFiles([])
+      setDraftImages([])
       setTokenUsage({ inputTokens: 0, outputTokens: 0 })
       setContextTokens(0)
       setBanner(null)
@@ -704,6 +726,7 @@ export default function App() {
         await Promise.all([
           deleteSession(sessionId),
           deleteSessionFiles(sessionId),
+          deleteSessionMedia(sessionId),
           deleteTasksForSession(sessionId),
         ])
 
@@ -921,6 +944,21 @@ export default function App() {
     [mediaRecognitionKinds],
   )
 
+  // 图片超过会话上限被淘汰后，存储里的消息条目会改写为占位；回读一次同步到界面
+  const syncMessageImages = useCallback(async (sessionId: string) => {
+    try {
+      const records = await loadSessionMessages(sessionId)
+      const imagesById = new Map(records.map((record) => [record.id, record.images]))
+      setMessages((prev) =>
+        prev.map((message) =>
+          imagesById.has(message.id) ? { ...message, images: imagesById.get(message.id) } : message,
+        ),
+      )
+    } catch (error) {
+      console.warn('[image] 同步消息图片失败', error)
+    }
+  }, [])
+
   // 刷新当前会话已绑定的文件列表
   const refreshBoundFiles = useCallback(async (sessionId: string) => {
     try {
@@ -945,6 +983,88 @@ export default function App() {
       setBanner(message)
     }
   }, [activeSessionId, refreshBoundFiles, t])
+
+  // 图片不绑定到会话文件，直接归一化后进入草稿条
+  const addImageFiles = useCallback(
+    async (files: File[]) => {
+      if (!activeSessionId || files.length === 0) return
+      const slots = remainingImageSlots(draftImages.length)
+      if (slots <= 0) {
+        setBanner(t('sidepanel.imageLimit', { count: MAX_IMAGES_PER_MESSAGE }))
+        return
+      }
+
+      const added: DraftImage[] = []
+      for (const file of files.slice(0, slots)) {
+        try {
+          added.push({ key: crypto.randomUUID(), prepared: await prepareImageFile(file) })
+        } catch (error) {
+          const name = file.name
+          if (error instanceof ImagePipelineError && error.code === 'unsupported') {
+            setBanner(t('sidepanel.imageUnsupported', { name }))
+          } else if (error instanceof ImagePipelineError && error.code === 'too_large') {
+            setBanner(t('sidepanel.imageTooLarge', { name }))
+          } else {
+            setBanner(t('sidepanel.imageFailed', { name }))
+          }
+        }
+      }
+
+      if (added.length === 0) return
+      setDraftImages((prev) => [...prev, ...added].slice(0, MAX_IMAGES_PER_MESSAGE))
+      setBanner(t('sidepanel.imageAttached', { count: added.length }))
+    },
+    [activeSessionId, draftImages.length, t],
+  )
+
+  // 纸夹菜单「添加图片…」：走系统选择器，支持多选
+  const handleAddImages = useCallback(async () => {
+    if (!activeSessionId || generating) return
+    if (remainingImageSlots(draftImages.length) <= 0) {
+      setBanner(t('sidepanel.imageLimit', { count: MAX_IMAGES_PER_MESSAGE }))
+      return
+    }
+    try {
+      const handles = await window.showOpenFilePicker({
+        multiple: true,
+        types: [
+          {
+            description: 'Images',
+            accept: {
+              'image/png': ['.png'],
+              'image/jpeg': ['.jpg', '.jpeg'],
+              'image/webp': ['.webp'],
+              'image/gif': ['.gif'],
+              'image/bmp': ['.bmp'],
+            },
+          },
+        ],
+      })
+      const files = await Promise.all(handles.map((handle) => handle.getFile()))
+      await addImageFiles(files)
+    } catch (error) {
+      // 用户取消选择器时不报错
+      if (error instanceof DOMException && /abort|cancel/i.test(error.name + error.message)) return
+      console.warn('[image] 选择图片失败', error)
+    }
+  }, [activeSessionId, addImageFiles, draftImages.length, generating, t])
+
+  const handleComposerPaste = useCallback(
+    (event: ClipboardEvent<HTMLTextAreaElement>) => {
+      const files = Array.from(event.clipboardData.items)
+        .filter((item) => item.kind === 'file' && item.type.startsWith('image/'))
+        .map((item) => item.getAsFile())
+        .filter((file): file is File => file !== null)
+      if (files.length === 0) return
+      event.preventDefault()
+      void addImageFiles(files)
+    },
+    [addImageFiles],
+  )
+
+  const handleRemoveDraftImage = useCallback((key: string) => {
+    setDraftImages((prev) => prev.filter((image) => image.key !== key))
+  }, [])
 
   // 解绑当前会话中的文件
   const handleUnbindFile = useCallback(
@@ -984,10 +1104,17 @@ export default function App() {
     if (generating || !activeSessionId) return
 
     const targetSession = activeSessionId
+    // 图片进入对话草稿；其余文件继续走原有的会话绑定流程
+    const imageFiles = Array.from(event.dataTransfer.files).filter((file) =>
+      file.type.startsWith('image/'),
+    )
+    if (imageFiles.length > 0) void addImageFiles(imageFiles)
+
     // getAsFileSystemHandle 依赖 drop 的用户手势，必须在同步阶段一次性发起
     const pending = Array.from(event.dataTransfer.items)
-      .filter((item) => item.kind === 'file')
+      .filter((item) => item.kind === 'file' && !item.type.startsWith('image/'))
       .map(readDroppedFileHandle)
+    if (pending.length === 0) return
 
     void Promise.all(pending).then(async (handles) => {
       const valid = handles.filter(
@@ -1048,8 +1175,12 @@ export default function App() {
     const priorMessages = retryUser
       ? messages.slice(0, messages.findIndex((message) => message.id === retryUser!.id))
       : (historyOverride ?? messages)
-    if (!text || !sessionId) return
+    const pendingImages = retryUser ? [] : draftImages.map((image) => image.prepared)
+    const existingImages = retryUser?.images ?? []
+    if ((!text && pendingImages.length === 0 && existingImages.length === 0) || !sessionId) return
     if (retry && !retryUser) return
+    // 纯图片消息没有文字，用固定目标兜底会话标题与任务记录
+    const goalText = text || t('sidepanel.imageOnlyGoal')
 
     // 指令回执只存在于前端：刷新即消失，也不会被带进模型请求
     const pushNotice = (content: string) => {
@@ -1244,6 +1375,7 @@ export default function App() {
         content: text,
         status: 'complete',
         createdAt: now,
+        images: [],
       }
     // 任务 ID 在发送时确定，日志、检查点、会话消息共用，便于按任务检索
     const taskId = crypto.randomUUID()
@@ -1257,6 +1389,29 @@ export default function App() {
       createdAt: now + 1,
     }
 
+    let mediaLimits = { images: 50, audio: 10 }
+    try {
+      mediaLimits = await loadMediaLimits()
+    } catch {
+      // 读取设置失败时用默认上限，不阻断发送
+    }
+
+    // 用户图片先落媒体仓，消息里只带缩略图引用；超过会话上限时提交函数会返回占位
+    if (pendingImages.length > 0) {
+      try {
+        userMessage.images = await persistMessageImages({
+          sessionId,
+          messageId: userMessage.id,
+          images: pendingImages,
+          limit: mediaLimits.images,
+        })
+      } catch (error) {
+        console.warn('[image] 保存用户图片失败，仅在当前会话内显示', error)
+        userMessage.images = pendingImages.map(toEphemeralImage)
+      }
+      if (mediaLimits.images > 0) void syncMessageImages(sessionId)
+    }
+
     // 仅完整消息进入上下文；/compact 之前的消息由 digest 覆盖，不再重复发送
     const sessionRecord = sessions.find((session) => session.sessionId === sessionId)
     let visiblePrior = priorMessages.filter((message) => message.kind !== 'notice')
@@ -1265,9 +1420,14 @@ export default function App() {
       const cursorIndex = visiblePrior.findIndex((message) => message.id === digestCursor)
       if (cursorIndex >= 0) visiblePrior = visiblePrior.slice(cursorIndex + 1)
     }
-    const history: LlmChatMessage[] = visiblePrior
-      .filter((message) => message.status === 'complete' && message.content)
-      .map((message) => ({ role: message.role, content: message.content }))
+    const historyBuilt = await buildHistoryMessages(
+      visiblePrior.filter(
+        (message) =>
+          message.status === 'complete' &&
+          (Boolean(message.content) || (message.images?.length ?? 0) > 0),
+      ),
+    )
+    const history: LlmChatMessage[] = historyBuilt.messages
 
     setMessages((prev) => {
       // 重新生成：先把旧回答摘掉，用户消息已经存在，不再追加
@@ -1277,7 +1437,10 @@ export default function App() {
       return [...base, assistantMessage]
     })
     // 右键菜单自动触发的任务不清空用户正在输入的草稿
-    if (textOverride === undefined) setInput('')
+    if (textOverride === undefined) {
+      setInput('')
+      setDraftImages([])
+    }
     setBanner(pageWarning)
     setPendingPageOrigin(null)
     setGenerating(true)
@@ -1300,7 +1463,7 @@ export default function App() {
       const memory = await loadSessionMemory({
         sessionId,
         digest: sessionRecord?.digest,
-        currentGoal: text,
+        currentGoal: goalText,
         maxRounds: agentLimits?.maxRounds ?? 50,
       })
       memoryText = memory.text
@@ -1336,12 +1499,13 @@ export default function App() {
         })
       : ''
 
+    const userContent = await buildUserContent(text, userMessage.images, pendingImages)
     const requestMessages: LlmChatMessage[] = [
       { role: 'system', content: SYSTEM_PROMPT },
       ...(mediaInstruction ? [{ role: 'system' as const, content: mediaInstruction }] : []),
       ...history,
       ...(memoryText ? [{ role: 'system' as const, content: memoryText }] : []),
-      { role: 'user', content: text },
+      { role: 'user', content: userContent },
     ]
 
     // 用户消息立即落盘；助手消息等结束后一次性写入，流式中间态不入库
@@ -1353,6 +1517,9 @@ export default function App() {
         content: userMessage.content,
         status: 'complete',
         createdAt: userMessage.createdAt,
+        ...(mediaLimits.images > 0 && userMessage.images?.length
+          ? { images: userMessage.images }
+          : {}),
       })
         .then(() => refreshSessions())
         .catch((error: unknown) => console.warn('[session] 用户消息落盘失败', error))
@@ -1361,7 +1528,7 @@ export default function App() {
     const taskStartPromise = recordTaskStart({
       taskId,
       sessionId,
-      goal: text,
+      goal: goalText,
       tabId: boundTabId,
       tabUrl: activeTabRef.current?.url,
     })
@@ -1370,6 +1537,8 @@ export default function App() {
     let assistantContent = ''
     let assistantStatus: MessageStatus = 'streaming'
     let assistantError: string | undefined
+    // 本轮助手产出的图片（生成图 / 远程链接），结束后挂到气泡上
+    let assistantImages: MessageImage[] = []
     // 本轮任务消耗的 token，任务结束后累加到会话统计
     let runUsage: TokenUsage | null = null
     // 单次请求的输入 token，用于更新上下文进度条（累计用量不能反映当前占用）
@@ -1559,7 +1728,7 @@ export default function App() {
             void recordStep(log, {
               taskId,
               sessionId,
-              goal: text,
+              goal: goalText,
               tabId: boundTabId,
               tabUrl: activeTabRef.current?.url,
               readOnly: readOnlyNames.has(log.toolName),
@@ -1570,24 +1739,27 @@ export default function App() {
         runUsage = result.usage ?? null
         runLastPromptTokens = result.lastPromptTokens ?? result.usage?.promptTokens
 
-        // 保存模型产出（生成图片等）；识别用的临时媒体不会出现在 result.media 里
-        if (result.media && result.media.length > 0) {
+        // 助手产出的图片：data URL 归一化后写媒体仓，远程链接只保留 URL 供界面渲染
+        if ((result.media?.length ?? 0) > 0 || (result.remoteImages?.length ?? 0) > 0) {
           try {
-            const limits = await loadMediaLimits()
-            await saveMediaBatch(
-              result.media.map((item) => ({
-                sessionId,
-                kind: item.kind,
-                mimeType: item.mimeType,
-                dataUrl: item.dataUrl,
-                source: item.source,
-                ...(item.label ? { label: item.label } : {}),
-              })),
-              limits,
-            )
+            assistantImages = await prepareAssistantImages({
+              sessionId,
+              messageId: assistantId,
+              media: result.media,
+              remoteImages: result.remoteImages,
+              limit: mediaLimits.images,
+            })
+            if (assistantImages.length > 0) {
+              setMessages((prev) =>
+                prev.map((message) =>
+                  message.id === assistantId ? { ...message, images: assistantImages } : message,
+                ),
+              )
+              if (mediaLimits.images > 0) await syncMessageImages(sessionId)
+            }
           } catch (error) {
-            // 保存失败不影响对话本身
-            console.warn('[media] 保存媒体失败', error)
+            // 图片处理失败不影响对话本身
+            console.warn('[image] 处理助手图片失败', error)
           }
         }
 
@@ -1635,20 +1807,48 @@ export default function App() {
           signal: controller.signal,
         }
 
-        if (provider.supportsStreaming) {
-          const result = await streamChatCompletion(request, appendDelta)
-          runUsage = result.usage ?? null
-          runLastPromptTokens = result.usage?.promptTokens
-        } else {
-          const result = await createChatCompletion(request)
-          runUsage = result.usage ?? null
-          runLastPromptTokens = result.usage?.promptTokens
+        const result = provider.supportsStreaming
+          ? await streamChatCompletion(request, appendDelta)
+          : await createChatCompletion(request)
+        runUsage = result.usage ?? null
+        runLastPromptTokens = result.usage?.promptTokens
+
+        // 非流式时没有增量回调，直接用最终文本回填
+        if (!provider.supportsStreaming) {
           assistantContent = result.content
           setMessages((prev) =>
             prev.map((message) =>
               message.id === assistantId ? { ...message, content: result.content } : message,
             ),
           )
+        }
+
+        // 非工具路径同样支持图片生成（模型直接在回复里返回图片）
+        if (result.generatedImages.length > 0 || result.remoteImages.length > 0) {
+          try {
+            assistantImages = await prepareAssistantImages({
+              sessionId,
+              messageId: assistantId,
+              media: result.generatedImages.map((image) => ({
+                kind: 'image' as const,
+                mimeType: image.mimeType,
+                dataUrl: image.dataUrl,
+                source: 'generated' as const,
+              })),
+              remoteImages: result.remoteImages,
+              limit: mediaLimits.images,
+            })
+            if (assistantImages.length > 0) {
+              setMessages((prev) =>
+                prev.map((message) =>
+                  message.id === assistantId ? { ...message, images: assistantImages } : message,
+                ),
+              )
+              if (mediaLimits.images > 0) await syncMessageImages(sessionId)
+            }
+          } catch (error) {
+            console.warn('[image] 处理助手图片失败', error)
+          }
         }
 
         finalize('complete')
@@ -1717,7 +1917,10 @@ export default function App() {
       // 任务正常结束（含取消/错误）后清除检查点；只有意外关闭 Side Panel 时会留下
       void clearAgentCheckpoint()
       // 助手回复结束后一次性落盘；取消与失败的内容也保留，便于回看
-      if (assistantStatus !== 'streaming' && (assistantContent || assistantError)) {
+      if (
+        assistantStatus !== 'streaming' &&
+        (assistantContent || assistantError || assistantImages.length > 0)
+      ) {
         void appendSessionMessage(sessionId, {
           id: assistantId,
           sessionId,
@@ -1727,6 +1930,9 @@ export default function App() {
           createdAt: assistantMessage.createdAt,
           error: assistantError,
           taskId,
+          ...(mediaLimits.images > 0 && assistantImages.length > 0
+            ? { images: assistantImages }
+            : {}),
         })
           .then(() => refreshSessions())
           .catch((error: unknown) => console.warn('[session] 助手消息落盘失败', error))
@@ -1922,7 +2128,10 @@ export default function App() {
   }
 
   const canSend =
-    Boolean(provider) && Boolean(activeSessionId) && input.trim().length > 0 && !generating
+    Boolean(provider) &&
+    Boolean(activeSessionId) &&
+    (input.trim().length > 0 || draftImages.length > 0) &&
+    !generating
 
   // —— 顶部 HUD / 底部上下文条所需的派生值
   const activeSession = sessions.find((session) => session.sessionId === activeSessionId) ?? null
@@ -2356,6 +2565,7 @@ export default function App() {
                         content={message.content}
                         status={message.status}
                         error={message.error}
+                        images={message.images}
                         onEdit={handleEditMessage}
                       />
                     )}
@@ -2599,6 +2809,67 @@ export default function App() {
                   })}
                 </div>
               )}
+              {draftImages.length > 0 && (
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    flexWrap: 'wrap',
+                    gap: space.xs,
+                    padding: '6px 8px',
+                    borderBottom: `1px solid ${color.borderMuted}`,
+                  }}
+                >
+                  {draftImages.map((image) => (
+                    <div
+                      key={image.key}
+                      style={{ position: 'relative', width: 52, height: 52, flex: 'none' }}
+                    >
+                      <img
+                        src={image.prepared.thumbnail}
+                        alt={image.prepared.name}
+                        title={`${image.prepared.name} · ${image.prepared.width}×${image.prepared.height}`}
+                        style={{
+                          width: 52,
+                          height: 52,
+                          objectFit: 'cover',
+                          borderRadius: radius.sm,
+                          border: `1px solid ${color.border}`,
+                        }}
+                      />
+                      <button
+                        type="button"
+                        aria-label={t('sidepanel.removeImage')}
+                        onClick={() => handleRemoveDraftImage(image.key)}
+                        style={{
+                          position: 'absolute',
+                          top: -5,
+                          right: -5,
+                          width: 16,
+                          height: 16,
+                          padding: 0,
+                          border: 'none',
+                          borderRadius: '50%',
+                          background: color.textMuted,
+                          color: color.surface,
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        <Icon name="x" size={10} />
+                      </button>
+                    </div>
+                  ))}
+                  <span style={{ fontSize: fontSize.xs, color: color.textFaint }}>
+                    {t('sidepanel.imageCount', {
+                      count: draftImages.length,
+                      max: MAX_IMAGES_PER_MESSAGE,
+                    })}
+                  </span>
+                </div>
+              )}
               <TextArea
                 ref={composerRef}
                 value={input}
@@ -2608,6 +2879,7 @@ export default function App() {
                   setSlashActiveIndex(0)
                 }}
                 onKeyDown={handleKeyDown}
+                onPaste={handleComposerPaste}
                 placeholder={
                   provider
                     ? t('sidepanel.inputPlaceholder')
@@ -2721,15 +2993,36 @@ export default function App() {
                   </Button>
                 ) : (
                   <>
-                    <IconButton
-                      icon="paperclip"
-                      label={t('sidepanel.addFile')}
-                      size="sm"
-                      variant="text"
-                      disabled={!activeSessionId}
-                      onClick={() => void handleAddFile()}
-                      style={{ flex: 'none' }}
-                    />
+                    <Dropdown
+                      label={<Icon name="paperclip" size={14} />}
+                      triggerLabel={t('sidepanel.addFile')}
+                      placement="top"
+                      width={200}
+                      disabled={!activeSessionId || generating}
+                      triggerStyle={{ flex: 'none' }}
+                    >
+                      {(close) => (
+                        <>
+                          <MenuLabel>{t('sidepanel.addFile')}</MenuLabel>
+                          <MenuItem
+                            icon="image"
+                            label={t('sidepanel.addImage')}
+                            onSelect={() => {
+                              close()
+                              void handleAddImages()
+                            }}
+                          />
+                          <MenuItem
+                            icon="file"
+                            label={t('sidepanel.addFileToSession')}
+                            onSelect={() => {
+                              close()
+                              void handleAddFile()
+                            }}
+                          />
+                        </>
+                      )}
+                    </Dropdown>
                     <Button
                       size="sm"
                       variant="primary"
@@ -3074,6 +3367,7 @@ function toUiMessage(record: SessionMessageRecord): UiMessage {
     error: record.error,
     taskId: record.taskId,
     kind: record.kind,
+    images: record.images,
   }
 }
 

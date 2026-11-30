@@ -4,6 +4,7 @@
 // 只持久化已结束的消息（complete/error/cancelled），流式中间态不落盘。
 
 import { clearChatMessages, loadChatMessages } from './chat-storage'
+import type { MessageImage } from './message-image'
 import {
   MESSAGE_SESSION_INDEX,
   MESSAGE_STORE,
@@ -79,6 +80,8 @@ export interface SessionMessageRecord {
    * 用来在刷新后从任务日志里重新装配「执行记录」，旧记录没有该字段。
    */
   taskId?: string
+  /** 消息附带的图片；缩略图随消息存，原图在媒体仓 */
+  images?: MessageImage[]
 }
 
 /** 新建空白会话 */
@@ -145,9 +148,16 @@ export async function appendSessionMessage(
   messageStore.put({ ...message, sessionId })
 
   if (session) {
+    const firstImage = message.images?.[0]
+    const firstImageName = firstImage
+      ? firstImage.kind === 'remote'
+        ? firstImage.alt ?? firstImage.url
+        : firstImage.name
+      : ''
+    const fallbackTitle = message.content || firstImageName
     const nextTitle =
-      session.title === DEFAULT_SESSION_TITLE && message.role === 'user' && message.content
-        ? deriveTitle(message.content)
+      session.title === DEFAULT_SESSION_TITLE && message.role === 'user' && fallbackTitle
+        ? deriveTitle(fallbackTitle)
         : session.title
     sessionStore.put({
       ...session,
@@ -157,6 +167,24 @@ export async function appendSessionMessage(
     })
   }
 
+  await txDone(tx)
+}
+
+/**
+ * 覆盖一条消息的图片引用。
+ * 图片被会话上限淘汰时，用它把消息里的原图条目替换成 [文件名] 占位。
+ */
+export async function updateSessionMessageImages(
+  messageId: string,
+  images: MessageImage[],
+): Promise<void> {
+  const db = await openLocalDb()
+  const tx = db.transaction(MESSAGE_STORE, 'readwrite')
+  const store = tx.objectStore(MESSAGE_STORE)
+  const existing = await requestResult<SessionMessageRecord | undefined>(
+    store.get(messageId) as IDBRequest<SessionMessageRecord | undefined>,
+  )
+  if (existing) store.put({ ...existing, images })
   await txDone(tx)
 }
 

@@ -85,6 +85,17 @@ describe('parseInline 行内标记', () => {
     ])
   })
 
+  it('图片优先于链接解析', () => {
+    expect(parseInline('![示意图](https://example.com/a.png)')).toEqual([
+      { type: 'image', alt: '示意图', src: 'https://example.com/a.png' },
+    ])
+    expect(parseInline('看图 ![图](data:image/png;base64,AAAA) 结束')).toEqual([
+      { type: 'text', text: '看图 ' },
+      { type: 'image', alt: '图', src: 'data:image/png;base64,AAAA' },
+      { type: 'text', text: ' 结束' },
+    ])
+  })
+
   it('未闭合的标记保持纯文本', () => {
     expect(parseInline('2 * 3 = 6')).toEqual([{ type: 'text', text: '2 * 3 = 6' }])
   })

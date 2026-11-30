@@ -25,8 +25,10 @@ export const MEDIA_RECOGNITION_KINDS_KEY = 'mediaRecognitionKinds'
 
 export type MediaRecognitionKind = 'image' | 'audio'
 
-/** 默认两项都开启，保持升级前「识别工具可用」的行为 */
-const DEFAULT_MEDIA_RECOGNITION_KINDS: readonly MediaRecognitionKind[] = ['image', 'audio']
+const ALL_MEDIA_RECOGNITION_KINDS: readonly MediaRecognitionKind[] = ['image', 'audio']
+
+/** 默认全部关闭：识别工具仍然注册，但只有用户明确要求时才读取 */
+const DEFAULT_MEDIA_RECOGNITION_KINDS: readonly MediaRecognitionKind[] = []
 
 export async function loadProviders(): Promise<ProviderConfig[]> {
   const stored = await chrome.storage.local.get(PROVIDERS_STORAGE_KEY)
@@ -155,7 +157,7 @@ export async function saveSkipConfirm(skip: boolean): Promise<void> {
   await chrome.storage.local.set({ [UNSAFE_SKIP_CONFIRM_KEY]: skip })
 }
 
-/** 读取自动识别媒体的类型；未配置时默认图片与音频都开启 */
+/** 读取自动识别媒体的类型；未配置时默认全部关闭 */
 export async function loadMediaRecognitionKinds(): Promise<MediaRecognitionKind[]> {
   const stored = await chrome.storage.local.get(MEDIA_RECOGNITION_KINDS_KEY)
   const raw = stored[MEDIA_RECOGNITION_KINDS_KEY]
@@ -174,7 +176,7 @@ export async function saveMediaRecognitionKinds(
 
 function normalizeMediaRecognitionKinds(raw: readonly unknown[]): MediaRecognitionKind[] {
   const picked = new Set(raw)
-  return DEFAULT_MEDIA_RECOGNITION_KINDS.filter((kind) => picked.has(kind))
+  return ALL_MEDIA_RECOGNITION_KINDS.filter((kind) => picked.has(kind))
 }
 
 /**

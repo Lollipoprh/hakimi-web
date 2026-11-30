@@ -2,7 +2,9 @@
 
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import { useI18n } from '../../shared/useI18n'
+import type { MessageImage } from '../../shared/message-image'
 import { IconButton, Markdown, color, containsTable, fontSize, radius, space } from '../../ui'
+import { MessageImages } from './MessageImages'
 
 export type MessageStatus = 'complete' | 'streaming' | 'error' | 'cancelled'
 
@@ -11,6 +13,8 @@ export interface MessageBubbleProps {
   content: string
   status: MessageStatus
   error?: string
+  /** 消息附带的图片；用户上传与助手产出都走同一套网格 */
+  images?: MessageImage[]
   /** 用户消息：把内容放回输入框继续编辑（不删除历史） */
   onEdit?: (content: string) => void
 }
@@ -20,6 +24,7 @@ export function MessageBubble({
   content,
   status,
   error,
+  images,
   onEdit,
 }: MessageBubbleProps) {
   const { t } = useI18n()
@@ -87,7 +92,9 @@ export function MessageBubble({
         aria-live={status === 'streaming' ? 'polite' : undefined}
         aria-busy={status === 'streaming' ? true : undefined}
       >
+        {isUser && images && images.length > 0 && <MessageImages images={images} />}
         {isUser ? content : <Markdown source={content} trailing={streamingCaret} tableSurface={bubbleSurface} />}
+        {!isUser && images && images.length > 0 && <MessageImages images={images} />}
         {status === 'streaming' &&
           !content && <span style={{ color: color.textFaint }}>{t('message.generating')}</span>}
         {status === 'cancelled' && (

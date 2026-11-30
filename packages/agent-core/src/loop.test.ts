@@ -37,6 +37,7 @@ function resultWith(toolCalls: ToolCall[]): ChatResult {
         : { role: 'assistant', content: 'done' },
     toolCalls,
     generatedImages: [],
+    remoteImages: [],
   }
   if (toolCalls.length === 0) toolResult.content = 'done'
   return toolResult

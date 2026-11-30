@@ -148,4 +148,6 @@ export interface AgentRunResult {
   signatures?: string[]
   /** 需要保存的媒体（生成图片等）；识别用的临时媒体不会出现在这里 */
   media?: AgentMediaItem[]
+  /** 模型回复中直接返回的远程图片链接，由界面渲染 */
+  remoteImages?: string[]
 }

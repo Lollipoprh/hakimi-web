@@ -89,6 +89,8 @@ export interface ChatResult {
   toolCalls: ToolCall[]
   /** 主模型自然返回的 data URL 图片；仅当 provider.supportsImageGeneration 时填充 */
   generatedImages: GeneratedImage[]
+  /** 主模型直接返回的远程图片链接（http/https），由界面渲染，不自动下载 */
+  remoteImages: string[]
   /** 本次请求的 token 用量；服务未返回时为 undefined */
   usage?: TokenUsage
 }
@@ -127,7 +129,7 @@ export async function createChatCompletion(request: ChatRequest): Promise<ChatRe
     }
 
     const choice = getFirstChoice(payload)
-    const { text, generatedImages, parts } = extractResponseContent(choice)
+    const { text, generatedImages, remoteImages, parts } = extractResponseContent(choice)
     const toolCalls = normalizeToolCalls(getChoiceMessageToolCalls(choice))
     const usage = parseUsage(payload)
 
@@ -145,6 +147,7 @@ export async function createChatCompletion(request: ChatRequest): Promise<ChatRe
       },
       toolCalls,
       generatedImages,
+      remoteImages,
       ...(usage ? { usage } : {}),
     }
   } catch (error) {
@@ -227,18 +230,26 @@ export async function streamChatCompletion(
 
     // 流式结束后，尝试从最后一个完整 choice 里提取多模态 parts（图像生成的 data URL 通常在此）
     let generatedImages: GeneratedImage[] = []
+    let remoteImages: string[] = []
     let finalMessageContent: string | ChatContentPart[] | null = content || null
     if (lastFullChoice) {
-      const { text, generatedImages: images, parts } = extractResponseContent(lastFullChoice)
+      const { text, generatedImages: images, remoteImages: remotes, parts } = extractResponseContent(lastFullChoice)
       if (text) content = text // 用服务端最终文本覆盖增量累积（服务可能修正）
       if (images.length > 0) generatedImages = images
+      if (remotes.length > 0) remoteImages = remotes
       if (parts) finalMessageContent = parts
       else if (content) finalMessageContent = content
       else finalMessageContent = null
     }
 
     // 一条内容都没解析出来却有非法事件，说明对方不是兼容的流式实现
-    if (!content && toolCalls.length === 0 && generatedImages.length === 0 && malformedEvents > 0) {
+    if (
+      !content &&
+      toolCalls.length === 0 &&
+      generatedImages.length === 0 &&
+      remoteImages.length === 0 &&
+      malformedEvents > 0
+    ) {
       throw new LLMError('protocol', '流式响应格式不兼容，请在设置中关闭流式输出后重试')
     }
 
@@ -252,6 +263,7 @@ export async function streamChatCompletion(
       },
       toolCalls,
       generatedImages,
+      remoteImages,
       ...(usage ? { usage } : {}),
     }
   } catch (error) {
@@ -496,19 +508,21 @@ function buildToolCallsFromBuffers(buffers: Map<number, ToolCallBuffer>): ToolCa
 function extractResponseContent(choice: NormalizedChoice | null): {
   text: string
   generatedImages: GeneratedImage[]
+  remoteImages: string[]
   parts: ChatContentPart[] | null
 } {
   const content = choice?.message?.content
 
   // 传统字符串路径
   if (typeof content === 'string') {
-    return { text: content, generatedImages: [], parts: null }
+    return { text: content, generatedImages: [], remoteImages: [], parts: null }
   }
 
   // 数组路径（多模态响应：文本 + 图片 混合）
   if (Array.isArray(content)) {
     let text = ''
     const generatedImages: GeneratedImage[] = []
+    const remoteImages: string[] = []
     const parts: ChatContentPart[] = []
 
     for (const part of content) {
@@ -529,15 +543,17 @@ function extractResponseContent(choice: NormalizedChoice | null): {
               mimeType: mimeTypeMatch?.[1] ?? 'image/png',
               dataUrl: url,
             })
+          } else if (/^https?:\/\//i.test(url)) {
+            // 远程图片由界面直接渲染；不下载、不转成 data URL
+            remoteImages.push(url)
           }
-          // 远程 URL 不加入 generatedImages（客户端需要先下载，v1 不做）
         }
       }
       // 其他 part 类型（如 input_audio）忽略
     }
 
-    return { text, generatedImages, parts }
+    return { text, generatedImages, remoteImages, parts }
   }
 
-  return { text: '', generatedImages: [], parts: null }
+  return { text: '', generatedImages: [], remoteImages: [], parts: null }
 }
