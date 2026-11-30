@@ -857,13 +857,12 @@ interface MultimodalPanelProps {
 }
 
 interface ModalSlot {
-  key: 'image' | 'audio' | 'video' | 'imageGeneration'
+  key: 'image' | 'audio' | 'imageGeneration'
   title: string
   hint: string
   capability:
     | 'supportsVision'
     | 'supportsAudio'
-    | 'supportsVideo'
     | 'supportsImageGeneration'
 }
 
@@ -886,7 +885,6 @@ function MultimodalPanel({ providers, refs, savedAt, onSave }: MultimodalPanelPr
     { key: 'image', title: t('multimodal.imageTitle'), hint: t('multimodal.imageHint'), capability: 'supportsVision' },
     { key: 'imageGeneration', title: t('multimodal.imageGenTitle'), hint: t('multimodal.imageGenHint'), capability: 'supportsImageGeneration' },
     { key: 'audio', title: t('multimodal.audioTitle'), hint: t('multimodal.audioHint'), capability: 'supportsAudio' },
-    { key: 'video', title: t('multimodal.videoTitle'), hint: t('multimodal.videoHint'), capability: 'supportsVideo' },
   ]
 
   // 空选项的"未配置"选项 + 所有已保存供应商

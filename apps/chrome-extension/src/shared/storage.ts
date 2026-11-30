@@ -56,7 +56,7 @@ export async function deleteProvider(id: string): Promise<{
   const refs = await loadMultimodalProviderRefs()
   let refsChanged = false
   const multimodalFields = [
-    'image', 'audio', 'video', 'imageGeneration',
+    'image', 'audio', 'imageGeneration',
   ] as const satisfies ReadonlyArray<keyof MultimodalProviderRefs>
   for (const field of multimodalFields) {
     if (refs[field] === id) {
@@ -183,8 +183,6 @@ export interface MultimodalProviderRefs {
   image?: string | null
   /** 音频识别（识别桥）供应商 id */
   audio?: string | null
-  /** 视频识别（识别桥）供应商 id */
-  video?: string | null
   /** 图片生成供应商 id（generate_image 工具降级路径） */
   imageGeneration?: string | null
   updatedAt: number
@@ -203,7 +201,6 @@ function isMultimodalProviderRefs(value: unknown): value is MultimodalProviderRe
   return (
     isNullableString(item.image) &&
     isNullableString(item.audio) &&
-    isNullableString(item.video) &&
     isNullableString(item.imageGeneration) &&
     (item.updatedAt === undefined || typeof item.updatedAt === 'number')
   )
@@ -226,10 +223,10 @@ export async function saveMultimodalProviderRefs(
 
 /**
  * 根据模态解析识别请求的 ProviderConfig；找不到返回 null。
- * 调用方据此决定图片模态回退到主模型视觉、音频/视频提示未配置。
+ * 调用方据此决定图片模态回退到主模型视觉、音频提示未配置。
  */
 export function resolveMultimodalProvider(
-  kind: 'image' | 'audio' | 'video',
+  kind: 'image' | 'audio',
   refs: MultimodalProviderRefs,
   providers: readonly ProviderConfig[],
 ): ProviderConfig | null {

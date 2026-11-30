@@ -42,7 +42,6 @@ export default function ProviderForm({ initial, onSubmit, onCancel }: ProviderFo
   const [supportsVision, setSupportsVision] = useState(initial?.supportsVision ?? false)
   const [supportsImageGeneration, setSupportsImageGeneration] = useState(initial?.supportsImageGeneration ?? false)
   const [supportsAudio, setSupportsAudio] = useState(initial?.supportsAudio ?? false)
-  const [supportsVideo, setSupportsVideo] = useState(initial?.supportsVideo ?? false)
   const [showKey, setShowKey] = useState(false)
   const [testing, setTesting] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -128,7 +127,6 @@ export default function ProviderForm({ initial, onSubmit, onCancel }: ProviderFo
         supportsVision,
         supportsImageGeneration,
         supportsAudio,
-        supportsVideo,
       })
     } finally {
       setSaving(false)
@@ -272,11 +270,6 @@ export default function ProviderForm({ initial, onSubmit, onCancel }: ProviderFo
             checked={supportsAudio}
             onChange={(event) => setSupportsAudio(event.target.checked)}
             label={t('providerForm.supportsAudio')}
-          />
-          <Checkbox
-            checked={supportsVideo}
-            onChange={(event) => setSupportsVideo(event.target.checked)}
-            label={t('providerForm.supportsVideo')}
           />
         </div>
 

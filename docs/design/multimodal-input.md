@@ -6,11 +6,11 @@
 | 目标版本 | v1.2（在 1.0.2 之后） |
 | 关系 | 本文负责**图片直连主模型**、图片管线、附件存储、页面截图与文档媒体、**图片生成三层路由**（主模型自然返回 → `generate_image` 工具降级 → 拒绝）；**文本主模型的媒体识别**（识别模型配置、能力路由、三个 `recognize_*` 工具、会话开关、图片 / 音频保存）由 `docs/design/media-recognition-bridge.md` 细化，并修订本文 §9 / §11 的单模型假设 |
 | 影响范围 | 新增 `packages/office-parser` 媒体提取 API；`packages/llm-client` 消息内容分片 + 图片生成响应解析；`packages/agent-core` 工具图片注入与出网闸门 + `generate_image` 工具；Side Panel 图片管线、附件存储、页面截图、文件媒体工具、图片生成工具；设置页供应商能力开关（含 `supportsImageGeneration`）与多模态面板图片生成引用；i18n |
-| 不在本期 | PDF / PPT 解析、整页滚动拼接、自动（无确认）截图上传、服务端 OCR；音频 / 视频的采集与识别见双模型方案（页面音频仍不支持）；图片生成的专用端点 `/images/generations`、`response_format` 尺寸控制、inpainting/outpainting、批量生成、画廊（P4） |
+| 不在本期 | PDF / PPT 解析、整页滚动拼接、自动（无确认）截图上传、服务端 OCR；音频的采集与识别见双模型方案（页面音频仍不支持）；**视频不做**（见 §1.2）；图片生成的专用端点 `/images/generations`、`response_format` 尺寸控制、inpainting/outpainting、批量生成、画廊（P4） |
 
 ## 0. 结论
 
-1. **图片直连只覆盖「主模型自己支持视觉」的情况**。Chat Completions 能稳定承载的是文本 + 图像；音频要先转写、视频在多数兼容网关里没有统一协议，硬做会把本期拖成另一个项目。文本主模型的媒体理解由独立的识别模型承担（见 `docs/design/media-recognition-bridge.md`），不在本文的直连路径里。
+1. **图片直连只覆盖「主模型自己支持视觉」的情况**。Chat Completions 能稳定承载的是文本 + 图像；音频要先转写，视频没有统一的 content part 且抽帧只覆盖直链文件，本期不做（§1.2），硬做会把本期拖成另一个项目。文本主模型的媒体理解由独立的识别模型承担（见 `docs/design/media-recognition-bridge.md`），不在本文的直连路径里。
 2. **三个来源统一成一个模型**：用户附件、页面截图、文档内嵌媒体，最终都变成 `ImageAttachment`，走同一条校验、缩放、计量和出网确认链路。来源只影响「怎么拿到原图」，不影响协议。
 3. **协议层只做最小扩展**：`ChatMessage.content` 从 `string | null` 扩展为 `string | ChatContentPart[] | null`，文本消息保持原样。工具调用、流式解析、用量解析都不动。
 4. **工具返回的图片不能塞进 `role: "tool"` 消息**。OpenAI 兼容协议里 tool 消息的内容是文本；图片走「工具执行后注入一条 user 消息」的路径。这是本方案最关键的协议决策，见 §4.3。
@@ -19,7 +19,7 @@
 7. **图片不长期留在上下文**：请求只带「当前轮 + 最近一条历史用户消息」的图片（合计最多 4 张），更早的用文字占位符；原图存 IndexedDB，受「每会话数量 / 全局总数 + 硬字节上限」约束，删会话即删图。这样既支持「刷新后回看」，又不让每轮 token 随历史线性增长。
 8. **视觉能力是供应商配置，不是模型名硬编码**：`ProviderConfig.supportsVision`，默认关闭；关闭时不展示图片入口、不注册视觉工具。协议差异与 400/413 错误映射成可行动文案。
 9. 预计 **15–22 人日**（含 P0 验证），分 P0–P4 五个阶段；P0 的第一件事是验证 `chrome.tabs.captureVisibleTab` 在现有权限组合下是否可用（§7.1）。
-10. **文本主模型另走识别桥**：主模型是纯文本、或主模型不支持音频 / 视频时，由用户在输入区开启「媒体识别」（图片 / 音频 / 视频），系统按能力注册 `recognize_image` / `recognize_audio` / `recognize_video` 三个工具，由主模型自己决定识别哪个媒体；**不做全量自动识别**。识别文本作为 tool result 返回主模型。设计见 `docs/design/media-recognition-bridge.md`；本文的图片管线、附件存储、截图裁剪和文档媒体在被识别桥复用。
+10. **文本主模型另走识别桥**：主模型是纯文本、或主模型不支持音频时，由用户在输入区开启「媒体识别」（图片 / 音频），系统按能力注册 `recognize_image` / `recognize_audio` 两个工具，由主模型自己决定识别哪个媒体；**不做全量自动识别**。识别文本作为 tool result 返回主模型。设计见 `docs/design/media-recognition-bridge.md`；本文的图片管线、附件存储、截图裁剪和文档媒体在被识别桥复用。
 
 ---
 
@@ -49,7 +49,8 @@
 
 | 非目标 | 原因 |
 | --- | --- |
-| 音频 / 视频直连主模型 | Chat Completions 没有统一的视频 content part；本文不做。上传音频 / 视频由双模型识别方案（`docs/design/media-recognition-bridge.md`）转成文字后交给主模型；页面音频仍不支持 |
+| 音频直连主模型 | Chat Completions 的 `input_audio` 只有部分网关支持且格式受限；本文不做。上传音频由双模型识别方案（`docs/design/media-recognition-bridge.md`）转成文字后交给主模型；页面音频仍不支持 |
+| 视频 | 页面视频多为流媒体（m3u8 / 分片），后台下载不到完整文件；抽帧只覆盖直链 MP4/WebM，截图当前帧又受 `captureVisibleTab` 权限与「只能看一帧」限制。收益与复杂度不匹配，本期整体移除（含 `supportsVideo` 配置项与「视频识别」面板） |
 | 图片生成、图片编辑 | 与「识别」是两条产品线；当前客户端只解析文本响应 |
 | PDF 解析 | PDF 需要 pdf.js 渲染或对象流解析，体积、Worker、CSP、20s 工具超时都是独立问题；本期用「在 Chrome 里打开 PDF 后截取当前页面」作为临时路径 |
 | PPT / PPTX | `office-parser` 当前直接拒绝；PPT 的媒体锚定与版式是另一套模型 |
@@ -426,7 +427,7 @@ export interface AttachmentRecord {
 - 原图按 id 懒加载（点开大图、重试、装配请求时才读）。
 - 缩略图 ≤24KB，消息记录不会失控；原图有配额与 LRU。
 
-> 双模型识别方案会为附件追加 `kind: 'image' | 'audio' | 'video'`、`persisted`、`durationSec`；音频按保存上限持久化，视频只存元数据。图片仍按本文字段使用。见 `docs/design/media-recognition-bridge.md` §11。
+> 双模型识别方案会为附件追加 `kind: 'image' | 'audio'`、`persisted`、`durationSec`；音频按保存上限持久化。图片仍按本文字段使用。见 `docs/design/media-recognition-bridge.md` §11。
 
 ### 6.4 历史窗口（成本控制的核心）
 
@@ -854,7 +855,7 @@ const tools = [
 - 用户附件入口在关闭视觉时禁用，并提示去设置开启。
 - `list_bound_files` 的 `kind: 'image'` 标记可以保留（只是元数据），但描述里注明「需要开启图片输入后才能读取」。
 
-> 以上是**主模型自身支持视觉**时的注册方式。主模型是纯文本、或需要音频 / 视频时，不注册 `capture_page_screenshot` / `read_file_media`，改注册 `recognize_image` / `recognize_audio` / `recognize_video` 三个工具走识别桥；见 `docs/design/media-recognition-bridge.md` §10.1。
+> 以上是**主模型自身支持视觉**时的注册方式。主模型是纯文本、或需要音频时，不注册 `capture_page_screenshot` / `read_file_media`，改注册 `recognize_image` / `recognize_audio` 两个工具走识别桥；见 `docs/design/media-recognition-bridge.md` §10.1。
 
 ### 9.2 `ToolResult.images` 合约
 
@@ -1043,7 +1044,7 @@ if (!db.objectStoreNames.contains(ATTACHMENT_STORE)) {
 
 不迁移旧数据：旧消息没有附件。
 
-该 store 同时存图片与音频的 Blob（音频由双模型方案写入）；视频不写入，只保留元数据。
+该 store 同时存图片与音频的 Blob（音频由双模型方案写入）。
 
 ### 10.2 配额与清理
 
@@ -1053,7 +1054,6 @@ if (!db.objectStoreNames.contains(ATTACHMENT_STORE)) {
 | 单会话音频 | 设置项 `maxAudioPerSession`（默认 10 段）/ 硬上限 120MB | 见双模型方案 §11；删除最旧的音频 Blob |
 | 全局图片总数 | 设置项 `maxImagesTotal`（默认 200 张） | 跨会话按 `createdAt` 删除最旧图片 Blob |
 | 全局音频总数 | 设置项 `maxAudioTotal`（默认 50 段） | 跨会话删除最旧音频 Blob |
-| 视频 | 不保存 | 只保留名称 / 时长等元数据 |
 | 全局媒体 | 300MB | 按 `lastUsedAt` LRU 删除最旧的 Blob |
 | 浏览器配额 | `navigator.storage.estimate()` 使用率 >80% | 先清最旧媒体，仍不够则拒绝新写入并提示 |
 
@@ -1131,25 +1131,23 @@ export interface ProviderConfig {
   supportsImageGeneration?: boolean
   /** 该供应商/模型是否接受音频输入（input_audio 或 Whisper 端点）；缺省 false */
   supportsAudio?: boolean
-  /** 该供应商/模型是否接受视频输入；缺省 false。注意：v1 视频统一抽帧走图片能力，此字段表示「允许把抽帧后的图片送给这个模型」，并不存在独立的视频 content part */
-  supportsVideo?: boolean
 }
 ```
 
 设计说明：
 
-- 四个字段两两**正交**，不能互相推导：
+- 三个字段两两**正交**，不能互相推导：
   - `supportsVision`（**看图片**）vs `supportsImageGeneration`（**生图片**）。qwen-vl-max 两者都能，但部分供应商（如 gpt-image-1 兼容层）只能生成不能看；反之部分旧视觉模型只能看不能生成。
-  - `supportsAudio` / `supportsVideo` 是**输入侧**，和生成完全无关。
-- 全部可选，旧配置读出来 `undefined` → 视为 false，不做数据迁移。
-- `ProviderDraft` 自动带上四个开关，默认都为 false。
+  - `supportsAudio` 是**输入侧**，和生成完全无关。
+- 全部可选，旧配置读出来 `undefined` → 视为 false，不做数据迁移。历史数据里已写入的 `supportsVideo` 字段会被忽略（视频能力本期整体移除）。
+- `ProviderDraft` 自动带上三个开关，默认都为 false。
 - 先保持布尔开关，不新增 `visionDetail` / `audioFormats` / `imageSize` 这类高级字段；供应商特定能力在调用层处理。
 - **不硬编码供应商/模型名**。不能在代码里判断"gpt-image-1 支持图片生成"；由用户自己确认。
 - **模型种类硬约束**：`supportsImageGeneration === true` 但 `supportsVision !== true` 也允许（某些供应商的纯生图端点无法接收图片输入）；但路由到"图片识别"时必须有 `supportsVision`，路由到"图片生成"时必须有 `supportsImageGeneration`——两条路径独立校验，绝不混用。
 
 ### 11.2 设置页
 
-`ProviderForm.tsx` 增加四个能力开关：
+`ProviderForm.tsx` 增加三个能力开关：
 
 ```
 [ ] 支持图片输入（Vision）
@@ -1161,15 +1159,12 @@ export interface ProviderConfig {
     只有部分供应商的视觉模型或生图模型支持；不确定时先不要勾选。
 
 [ ] 支持音频输入
-    勾选后可识别上传的音频文件。页面音频仍不支持。
-
-[ ] 支持视频输入
-    勾选后可识别上传的视频（自动抽帧）或页面视频当前帧。
+    勾选后可识别页面上的音频文件。页面音频仅支持 `<audio>` 元素暴露的直链。
 ```
 
-- 四个开关独立，由用户自己按实际模型能力勾选；不自动探测、不自动改开关。
-- 现有「测试连接」保持文本探测，不覆盖这四个开关。
-- `handleSubmit` 一并带上 `supportsVision` / `supportsAudio` / `supportsVideo`。
+- 三个开关独立，由用户自己按实际模型能力勾选；不自动探测、不自动改开关。
+- 现有「测试连接」保持文本探测，不覆盖这三个开关。
+- `handleSubmit` 一并带上 `supportsVision` / `supportsImageGeneration` / `supportsAudio`。
 
 ### 11.3 多模态模型设置面板
 
@@ -1180,7 +1175,7 @@ export interface ProviderConfig {
 原方案（`media-recognition-bridge.md` v2）曾为识别模型设计独立的 `RecognitionModelConfig`（自己的 baseUrl / apiKey / model / capabilities 列表、路由按能力回退）。经过评审改为**复用已保存的供应商配置**，理由：
 
 1. 用户先在「供应商」面板配置好所有可用端点（主模型、视觉模型、音频模型等），每个配置都是一个完整的 `baseUrl + apiKey + model` 组合；
-2. 多模态面板只做**引用选择**：为图片/音频/视频各选一个供应商 id，不再独立存储密钥，避免两处维护同一端点；
+2. 多模态面板只做**引用选择**：为图片/音频各选一个供应商 id（外加图片生成），不再独立存储密钥，避免两处维护同一端点；
 3. 路由逻辑简化：用户自己决定用哪个供应商处理哪个模态，不做自动回退（回退增加复杂度但实际场景极少——用户配错模态会立即失败并给出可行动错误）。
 
 如果未来确实需要"按大小/能力自动路由回退"，可以在此基础上扩展为多供应商列表；当前单引用设计足够。
@@ -1193,8 +1188,6 @@ export interface MultimodalProviderRefs {
   image?: string | null
   /** 音频识别使用的供应商 id（识别桥） */
   audio?: string | null
-  /** 视频识别使用的供应商 id（识别桥） */
-  video?: string | null
   /** 图片生成使用的供应商 id（生成工具降级路径） */
   imageGeneration?: string | null
   updatedAt: number
@@ -1204,13 +1197,13 @@ export const MULTIMODAL_PROVIDERS_KEY = 'multimodalProviders'
 ```
 
 - 存 `chrome.storage.local`，与供应商列表解耦；**不涉及密钥**（密钥在被引用的 ProviderConfig 里）。
-- 四个引用**各自独立**：识别用图片供应商 ≠ 生成用图片供应商，两者可以是同一个，也可以不同（比如用户用 qwen-vl-max 看图片、用 gpt-image-1 生图片）。
+- 三个引用**各自独立**：识别用图片供应商 ≠ 生成用图片供应商，两者可以是同一个，也可以不同（比如用户用 qwen-vl-max 看图片、用 gpt-image-1 生图片）。
 - 读取/写入函数放在 `apps/chrome-extension/src/shared/storage.ts`：
   ```ts
   export async function loadMultimodalProviderRefs(): Promise<MultimodalProviderRefs>
   export async function saveMultimodalProviderRefs(refs: MultimodalProviderRefs): Promise<void>
   ```
-- 引用的供应商 id 被删除时，对应模态的引用自动清空（删除逻辑在 `deleteProvider` 里检查四个模态引用，命中则一并清掉并保存），不阻止删除。清空后 Side Panel 和识别桥会提示「请在设置中配置 {模态} 模型」。
+- 引用的供应商 id 被删除时，对应模态的引用自动清空（删除逻辑在 `deleteProvider` 里检查三个模态引用，命中则一并清掉并保存），不阻止删除。清空后 Side Panel 和识别桥会提示「请在设置中配置 {模态} 模型」。
 
 #### 11.3.3 面板 UI
 
@@ -1237,12 +1230,6 @@ export const MULTIMODAL_PROVIDERS_KEY = 'multimodalProviders'
 ┌─ 音频识别 ─────────────────────────────────┐
 │  [选择供应商...]  — 未配置 —              ▾ │
 │                    提示：该模态没有可用供应商    │
-└────────────────────────────────────────────┘
-
-┌─ 视频识别 ─────────────────────────────────┐
-│  [选择供应商...]  视觉模型 A (qwen-vl-max) ▾ │
-│                    供应商：https://...      │
-│                    能力：✓图片输入（视频抽帧走图片）│
 └────────────────────────────────────────────┘
 ```
 
@@ -1277,7 +1264,7 @@ export const MULTIMODAL_PROVIDERS_KEY = 'multimodalProviders'
 **图片输入侧（识别）：**
 
 - 主模型声明 `supportsVision === true` 时，用户显式附加的图片**直接发给主模型**（走本文的图片直连路径），不经过多模态面板选择的供应商。多模态面板选择的图片供应商用于**识别桥**——即主模型纯文本时需要识别的图片、页面图片/Canvas、文档媒体等。
-- 多模态面板的音频/视频供应商**始终通过识别桥**调用，不管主模型是否支持视觉。主模型没有原生音频/视频输入协议。
+- 多模态面板的音频供应商**始终通过识别桥**调用，不管主模型是否支持视觉。主模型没有原生音频输入协议。
 - 主模型如果同时支持 Tool Calls 和视觉能力，两条路径共存：用户显式图片走直连；页面/文档媒体可以由主模型选择截图直看（`capture_page_screenshot`）或走识别桥（`recognize_image`）。
 
 **图片生成侧（三层路由，详见 §12）：**
@@ -1292,10 +1279,10 @@ export const MULTIMODAL_PROVIDERS_KEY = 'multimodalProviders'
 /**
  * 根据模态解析识别请求的 ProviderConfig：
  * - multimodalRefs 里有对应模态的 providerId → 返回该供应商；
- * - 没有 → 返回 null（调用方据此决定：图片模态回退到主模型视觉，音频/视频直接提示未配置）。
+ * - 没有 → 返回 null（调用方据此决定：图片模态回退到主模型视觉，音频直接提示未配置）。
  */
 export function resolveMultimodalProvider(
-  kind: 'image' | 'audio' | 'video',
+  kind: 'image' | 'audio',
   refs: MultimodalProviderRefs,
   providers: readonly ProviderConfig[],
 ): ProviderConfig | null {
@@ -1327,8 +1314,7 @@ export function resolveImageGenerationProvider(
 
 - **图片探测**：发送一张 1×1 PNG + `Reply with OK`。
 - **音频探测**：发送 1 秒静音 WAV + `Reply with OK`（仅对勾了 `supportsAudio` 的供应商显示）。
-- **视频探测**：发送 3 张测试帧（仅对勾了 `supportsVideo` 的供应商显示）。
-- 200 且有文本 → 支持；400 且 detail 提到 image/audio/video → 不支持；其他错误按网络/鉴权展示。
+- 200 且有文本 → 支持；400 且 detail 提到 image/audio → 不支持；其他错误按网络/鉴权展示。
 - 探测是真实计费请求，按钮旁写明。不自动探测：打开设置页就发请求会让用户困惑，也会产生无谓费用。
 
 ### 11.5 失败提示
@@ -2015,22 +2001,22 @@ export const ATTACHMENT_STORE = 'attachments'
 export interface ProviderConfig {
   /* ...existing fields... */
   supportsVision?: boolean
+  supportsImageGeneration?: boolean
   supportsAudio?: boolean
-  supportsVideo?: boolean
 }
 
 // apps/chrome-extension/src/shared/storage.ts（新增）
 export interface MultimodalProviderRefs {
   image?: string | null
   audio?: string | null
-  video?: string | null
+  imageGeneration?: string | null
   updatedAt: number
 }
 export const MULTIMODAL_PROVIDERS_KEY = 'multimodalProviders'
 export async function loadMultimodalProviderRefs(): Promise<MultimodalProviderRefs>
 export async function saveMultimodalProviderRefs(refs: MultimodalProviderRefs): Promise<void>
 export function resolveMultimodalProvider(
-  kind: 'image' | 'audio' | 'video',
+  kind: 'image' | 'audio',
   refs: MultimodalProviderRefs,
   providers: readonly ProviderConfig[],
 ): ProviderConfig | null
@@ -2064,7 +2050,7 @@ export function resolveMultimodalProvider(
 
 - `packages/llm-client/src/chat.ts`：`ChatMessageContent`、助手数组内容归一化、`messageText` 等辅助函数
 - `packages/llm-client/src/errors.ts`：413 文案
-- `packages/llm-client/src/types.ts`：`supportsVision` / `supportsAudio` / `supportsVideo`
+- `packages/llm-client/src/types.ts`：`supportsVision` / `supportsImageGeneration` / `supportsAudio`
 - `packages/agent-core/src/types.ts`：`ToolImage`、`ToolResult.images`、闸门回调
 - `packages/agent-core/src/loop.ts`：图片注入、上限、拒绝去重、检查点剥离
 - `packages/office-parser/src/index.ts`：导出媒体 API 与类型
@@ -2074,8 +2060,8 @@ export function resolveMultimodalProvider(
 - `apps/chrome-extension/src/sidepanel/file-tools.ts`：`list_bound_files` 标记图片 kind、`read_file` 文案
 - `apps/chrome-extension/src/sidepanel/components/MessageBubble.tsx`：图片网格与编辑回填
 - `apps/chrome-extension/src/sidepanel/components/FilePreview.tsx`：媒体页签
-- `apps/chrome-extension/src/options/ProviderForm.tsx`：vision / audio / video 三个能力开关
-- `apps/chrome-extension/src/options/MultimodalPanel.tsx`（新增）：多模态模型设置面板，三个模态选择器
+- `apps/chrome-extension/src/options/ProviderForm.tsx`：vision / imageGeneration / audio 三个能力开关
+- `apps/chrome-extension/src/options/MultimodalPanel.tsx`（新增）：多模态模型设置面板，三个选择器（图片识别 / 图片生成 / 音频识别）
 - `apps/chrome-extension/src/options/App.tsx`：侧边栏菜单第 2 位插入「多模态模型」、渲染新面板、删除供应商时自动清空引用
 - `apps/chrome-extension/src/shared/session-storage.ts`：附件元数据、删除级联
 - `apps/chrome-extension/src/shared/storage.ts`：新增 `MultimodalProviderRefs` 类型、`loadMultimodalProviderRefs` / `saveMultimodalProviderRefs` / `resolveMultimodalProvider` 函数、`deleteProvider` 自动清空模态引用

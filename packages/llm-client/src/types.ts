@@ -26,8 +26,6 @@ export interface ProviderConfig {
   supportsImageGeneration?: boolean
   /** 模型是否接受音频输入；缺省 false */
   supportsAudio?: boolean
-  /** 模型是否接受视频输入（抽帧后走图片能力，此字段表示允许抽帧）；缺省 false */
-  supportsVideo?: boolean
   createdAt: number
   updatedAt: number
 }
