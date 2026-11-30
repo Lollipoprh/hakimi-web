@@ -55,6 +55,8 @@ export interface AgentTool {
   confirmationChoices?: readonly string[]
   /** 写文件前需要先拿到 readwrite 权限（write_file / edit_* / undo_*） */
   requiresFileWritePermission?: boolean
+  /** 单独覆盖工具超时；仍受全局硬上限（120 秒）约束 */
+  timeoutMs?: number
   execute(args: Record<string, unknown>, context: AgentToolContext): Promise<ToolResult>
 }
 
@@ -115,6 +117,18 @@ export interface AgentToolLog {
   durationMs: number
 }
 
+/** 任务产出的、需要宿主持久化的媒体 */
+export interface AgentMediaItem {
+  kind: 'image' | 'audio'
+  mimeType: string
+  /** data URL；调用方负责按设置中的上限决定是否落库 */
+  dataUrl: string
+  /** generated = 模型直接生成；tool = 工具声明 persist 的产出 */
+  source: 'generated' | 'tool'
+  /** 工具名或提示词，便于在媒体列表里辨认 */
+  label?: string
+}
+
 export interface AgentRunResult {
   stopReason: StopReason
   rounds: number
@@ -132,4 +146,6 @@ export interface AgentRunResult {
   pendingCalls?: ToolCall[]
   /** 本次运行中已登记的副作用调用签名，供宿主跨段继承 */
   signatures?: string[]
+  /** 需要保存的媒体（生成图片等）；识别用的临时媒体不会出现在这里 */
+  media?: AgentMediaItem[]
 }

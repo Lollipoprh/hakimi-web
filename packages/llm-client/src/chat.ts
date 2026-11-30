@@ -7,6 +7,26 @@ import { consumeSseStream } from './sse'
 
 export type ChatRole = 'system' | 'user' | 'assistant' | 'tool'
 
+/** 多模态消息分片类型；v1 图片生成响应会用到 image_url part */
+export interface ChatTextPart {
+  type: 'text'
+  text: string
+}
+
+export interface ChatImageUrlPart {
+  type: 'image_url'
+  image_url: { url: string }
+}
+
+export type ChatContentPart = ChatTextPart | ChatImageUrlPart
+
+/** 模型在 Chat Completions 中返回的生成图片（仅 data URL 形式） */
+export interface GeneratedImage {
+  mimeType: string
+  /** data:...;base64, 前缀完整 URL */
+  dataUrl: string
+}
+
 export interface ToolCall {
   id: string
   type: 'function'
@@ -29,8 +49,9 @@ export interface ToolDefinition {
 
 export interface ChatMessage {
   role: ChatRole
-  /** assistant 只调用工具时可以为 null */
-  content: string | null
+  /** assistant 只调用工具时可以为 null。
+   *  多模态 assistant 消息可能是 ChatContentPart 数组；历史存储时可统一成 string。 */
+  content: string | ChatContentPart[] | null
   /** assistant 消息中的工具调用 */
   tool_calls?: ToolCall[]
   /** role=tool 时对应的调用 id */
@@ -54,11 +75,14 @@ export interface ChatRequest {
 }
 
 export interface ChatResult {
+  /** 拼接后的文本（只收集 type===text 的 parts） */
   content: string
   finishReason: string | null
-  /** 完整消息，可直接追加到对话历史 */
+  /** 完整消息，可直接追加到对话历史；content 可能是 ChatContentPart 数组 */
   message: ChatMessage
   toolCalls: ToolCall[]
+  /** 主模型自然返回的 data URL 图片；仅当 provider.supportsImageGeneration 时填充 */
+  generatedImages: GeneratedImage[]
   /** 本次请求的 token 用量；服务未返回时为 undefined */
   usage?: TokenUsage
 }
@@ -97,23 +121,24 @@ export async function createChatCompletion(request: ChatRequest): Promise<ChatRe
     }
 
     const choice = getFirstChoice(payload)
-    const content = getChoiceMessageContent(choice) ?? ''
+    const { text, generatedImages, parts } = extractResponseContent(choice)
     const toolCalls = normalizeToolCalls(getChoiceMessageToolCalls(choice))
     const usage = parseUsage(payload)
 
-    if (!content && toolCalls.length === 0) {
+    if (!text && generatedImages.length === 0 && toolCalls.length === 0) {
       throw new LLMError('protocol', '返回结构缺少 message.content')
     }
 
     return {
-      content,
+      content: text,
       finishReason: getFinishReason(choice),
       message: {
         role: 'assistant',
-        content: content || null,
+        content: parts ?? (text || null),
         ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}),
       },
       toolCalls,
+      generatedImages,
       ...(usage ? { usage } : {}),
     }
   } catch (error) {
@@ -156,6 +181,7 @@ export async function streamChatCompletion(
     let malformedEvents = 0
     let usage: TokenUsage | null = null
     const toolCallBuffers = new Map<number, ToolCallBuffer>()
+    let lastFullChoice: NormalizedChoice | null = null
 
     await consumeSseStream(response.body, (data) => {
       const trimmed = data.trim()
@@ -176,6 +202,9 @@ export async function streamChatCompletion(
       const choice = getFirstChoice(chunk)
       if (!choice) return
 
+      // 记录最后一个完整 choice（SSE 通常在最后一个事件把完整 message 放回来）
+      lastFullChoice = choice
+
       const delta = getChoiceDeltaContent(choice)
       if (delta) {
         content += delta
@@ -190,8 +219,20 @@ export async function streamChatCompletion(
 
     const toolCalls = buildToolCallsFromBuffers(toolCallBuffers)
 
+    // 流式结束后，尝试从最后一个完整 choice 里提取多模态 parts（图像生成的 data URL 通常在此）
+    let generatedImages: GeneratedImage[] = []
+    let finalMessageContent: string | ChatContentPart[] | null = content || null
+    if (lastFullChoice) {
+      const { text, generatedImages: images, parts } = extractResponseContent(lastFullChoice)
+      if (text) content = text // 用服务端最终文本覆盖增量累积（服务可能修正）
+      if (images.length > 0) generatedImages = images
+      if (parts) finalMessageContent = parts
+      else if (content) finalMessageContent = content
+      else finalMessageContent = null
+    }
+
     // 一条内容都没解析出来却有非法事件，说明对方不是兼容的流式实现
-    if (!content && toolCalls.length === 0 && malformedEvents > 0) {
+    if (!content && toolCalls.length === 0 && generatedImages.length === 0 && malformedEvents > 0) {
       throw new LLMError('protocol', '流式响应格式不兼容，请在设置中关闭流式输出后重试')
     }
 
@@ -200,10 +241,11 @@ export async function streamChatCompletion(
       finishReason,
       message: {
         role: 'assistant',
-        content: content || null,
+        content: finalMessageContent,
         ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}),
       },
       toolCalls,
+      generatedImages,
       ...(usage ? { usage } : {}),
     }
   } catch (error) {
@@ -437,4 +479,59 @@ function buildToolCallsFromBuffers(buffers: Map<number, ToolCallBuffer>): ToolCa
       return call
     })
     .filter((call): call is ToolCall => call !== null)
+}
+
+/**
+ * 从 choice 的 message.content 里提取文本和生成图片。
+ * 既处理传统的 string content，也处理 ChatContentPart 数组。
+ * parts 返回完整数组（若原始为数组），供上层保留历史上下文；
+ * 若原始为字符串则 parts 为 null。
+ */
+function extractResponseContent(choice: NormalizedChoice | null): {
+  text: string
+  generatedImages: GeneratedImage[]
+  parts: ChatContentPart[] | null
+} {
+  const content = choice?.message?.content
+
+  // 传统字符串路径
+  if (typeof content === 'string') {
+    return { text: content, generatedImages: [], parts: null }
+  }
+
+  // 数组路径（多模态响应：文本 + 图片 混合）
+  if (Array.isArray(content)) {
+    let text = ''
+    const generatedImages: GeneratedImage[] = []
+    const parts: ChatContentPart[] = []
+
+    for (const part of content) {
+      if (!part || typeof part !== 'object') continue
+      const record = part as Record<string, unknown>
+      const type = record.type
+      if (type === 'text' && typeof record.text === 'string') {
+        text += record.text
+        parts.push({ type: 'text', text: record.text })
+      } else if (type === 'image_url' && typeof record.image_url === 'object') {
+        const urlObj = record.image_url as Record<string, unknown>
+        const url = urlObj.url
+        if (typeof url === 'string') {
+          parts.push({ type: 'image_url', image_url: { url } })
+          if (url.startsWith('data:')) {
+            const mimeTypeMatch = url.match(/^data:([^;]+);/)
+            generatedImages.push({
+              mimeType: mimeTypeMatch?.[1] ?? 'image/png',
+              dataUrl: url,
+            })
+          }
+          // 远程 URL 不加入 generatedImages（客户端需要先下载，v1 不做）
+        }
+      }
+      // 其他 part 类型（如 input_audio）忽略
+    }
+
+    return { text, generatedImages, parts }
+  }
+
+  return { text: '', generatedImages: [], parts: null }
 }

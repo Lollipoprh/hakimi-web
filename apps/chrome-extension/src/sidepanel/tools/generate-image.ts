@@ -1,0 +1,150 @@
+import {
+  createChatCompletion,
+  parseEndpoint,
+  type ChatContentPart,
+  type ChatMessage,
+  type ChatRequest,
+  type ProviderConfig,
+} from 'llm-client'
+import type { AgentTool, ToolResult } from 'agent-core'
+
+interface GenerateImageArgs {
+  prompt: string
+  reference_images?: string[]
+}
+
+/**
+ * 根据已配置的生成供应商创建 generate_image 工具。
+ * 仅当主模型不支持自然返回图片（supportsImageGeneration !== true）且
+ * 多模态面板已配置 imageGeneration 供应商时才注册（见 sidepanel/App.tsx 工具注册条件）。
+ */
+export function createGenerateImageTool(genProvider: ProviderConfig): AgentTool {
+  // baseUrl 可能是根地址、带版本地址或完整 /chat/completions 地址，统一走 parseEndpoint
+  const parsed = parseEndpoint(genProvider.baseUrl)
+
+  return {
+    name: 'generate_image',
+    description:
+      'Generate images from a text prompt. Use when the user asks to create, draw, design, or produce an image. ' +
+      'The images will be shown inline in the conversation. ' +
+      'Do NOT use this tool for questions about existing images — use the model\'s native image understanding instead.',
+    parameters: {
+      type: 'object',
+      properties: {
+        prompt: {
+          type: 'string',
+          description:
+            'Detailed description of the image to generate. Be specific about style, subject, colors, composition, lighting, mood.',
+        },
+        reference_images: {
+          type: 'array',
+          items: { type: 'string' },
+          description:
+            'Optional. Data URLs of previously uploaded or generated images to use as reference/style. ' +
+            'Only include when the user explicitly references prior images.',
+        },
+      },
+      required: ['prompt'],
+    },
+    readOnly: false,
+    execute: async (args, context) => {
+      const { prompt, reference_images } = args as unknown as GenerateImageArgs
+
+      if (typeof prompt !== 'string' || prompt.trim().length === 0) {
+        return {
+          ok: false,
+          code: 'invalid_args',
+          message: 'prompt 不能为空',
+        }
+      }
+
+      try {
+        if (!parsed.ok) {
+          return {
+            ok: false,
+            code: 'invalid_args',
+            message: `图片生成供应商的 Base URL 无效：${parsed.error}`,
+          }
+        }
+
+        // 构造请求消息：先放 reference_images（如果有），再放 prompt 文本
+        const content: ChatContentPart[] = []
+
+        // reference_images 是 data URL（暂不支持 attachment id，等 attachment-store 接入）
+        if (Array.isArray(reference_images) && reference_images.length > 0) {
+          for (const ref of reference_images) {
+            if (typeof ref === 'string' && ref.startsWith('data:')) {
+              content.push({ type: 'image_url', image_url: { url: ref } })
+            }
+          }
+        }
+        content.push({ type: 'text', text: prompt.trim() })
+
+        const request: ChatRequest = {
+          chatCompletionsUrl: parsed.endpoint.chatCompletionsUrl,
+          apiKey: genProvider.apiKey,
+          model: genProvider.model,
+          messages: [{ role: 'user', content }],
+          signal: context.signal,
+          timeoutMs: 120_000,
+        }
+
+        const result = await createChatCompletion(request)
+
+        // 从 content parts 里提取 data URL 图片
+        const dataUrls: string[] = []
+        const textParts: string[] = []
+
+        const rawContent = result.message.content
+        if (typeof rawContent === 'string') {
+          textParts.push(rawContent)
+        } else if (Array.isArray(rawContent)) {
+          for (const part of rawContent) {
+            if (part.type === 'text') {
+              textParts.push(part.text)
+            } else if (part.type === 'image_url' && part.image_url?.url.startsWith('data:')) {
+              dataUrls.push(part.image_url.url)
+            }
+          }
+        }
+
+        // 也从 result.generatedImages 拿一份（chat.ts 已提取好的）
+        for (const img of result.generatedImages) {
+          if (!dataUrls.includes(img.dataUrl)) dataUrls.push(img.dataUrl)
+        }
+
+        if (dataUrls.length === 0) {
+          return {
+            ok: false,
+            code: 'execution_failed',
+            message:
+              '生成供应商没有返回图片。可能原因：该供应商不支持在 Chat Completions 中返回图片，' +
+              '或返回了远程 URL（客户端仅支持 data URL）。',
+          }
+        }
+
+        return {
+          ok: true,
+          message: `已生成 ${dataUrls.length} 张图片，来自 ${genProvider.name}。`,
+          data: {
+            count: dataUrls.length,
+            providerName: genProvider.name,
+            modelName: genProvider.model,
+            providerNote: textParts.join('').trim(),
+            // 交给 Agent Loop 注入为 user 消息；不进工具文本，避免 base64 撑爆上下文
+            imageParts: dataUrls,
+            // 生成的图片属于用户成果：请求结束后由宿主持久化（受设置上限约束）
+            mediaMode: 'persist',
+          },
+        }
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error)
+        return {
+          ok: false,
+          code: 'execution_failed',
+          message: `生成图片失败：${msg}`,
+        }
+      }
+    },
+  }
+}

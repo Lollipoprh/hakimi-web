@@ -39,6 +39,10 @@ export default function ProviderForm({ initial, onSubmit, onCancel }: ProviderFo
   )
   const [supportsStreaming, setSupportsStreaming] = useState(initial?.supportsStreaming ?? true)
   const [supportsToolCalls, setSupportsToolCalls] = useState(initial?.supportsToolCalls ?? true)
+  const [supportsVision, setSupportsVision] = useState(initial?.supportsVision ?? false)
+  const [supportsImageGeneration, setSupportsImageGeneration] = useState(initial?.supportsImageGeneration ?? false)
+  const [supportsAudio, setSupportsAudio] = useState(initial?.supportsAudio ?? false)
+  const [supportsVideo, setSupportsVideo] = useState(initial?.supportsVideo ?? false)
   const [showKey, setShowKey] = useState(false)
   const [testing, setTesting] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -121,6 +125,10 @@ export default function ProviderForm({ initial, onSubmit, onCancel }: ProviderFo
         contextWindow: Math.floor(Number(contextWindow.trim())),
         supportsStreaming,
         supportsToolCalls,
+        supportsVision,
+        supportsImageGeneration,
+        supportsAudio,
+        supportsVideo,
       })
     } finally {
       setSaving(false)
@@ -239,6 +247,36 @@ export default function ProviderForm({ initial, onSubmit, onCancel }: ProviderFo
             checked={supportsToolCalls}
             onChange={(event) => setSupportsToolCalls(event.target.checked)}
             label={t('providerForm.supportsToolCalls')}
+          />
+        </div>
+
+        <div
+          style={{
+            display: 'flex',
+            flexWrap: 'wrap',
+            gap: space.xl,
+            marginBottom: space.xl,
+          }}
+        >
+          <Checkbox
+            checked={supportsVision}
+            onChange={(event) => setSupportsVision(event.target.checked)}
+            label={t('providerForm.supportsVision')}
+          />
+          <Checkbox
+            checked={supportsImageGeneration}
+            onChange={(event) => setSupportsImageGeneration(event.target.checked)}
+            label={t('providerForm.supportsImageGeneration')}
+          />
+          <Checkbox
+            checked={supportsAudio}
+            onChange={(event) => setSupportsAudio(event.target.checked)}
+            label={t('providerForm.supportsAudio')}
+          />
+          <Checkbox
+            checked={supportsVideo}
+            onChange={(event) => setSupportsVideo(event.target.checked)}
+            label={t('providerForm.supportsVideo')}
           />
         </div>
 

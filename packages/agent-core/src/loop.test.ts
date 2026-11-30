@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createChatCompletion, type ChatResult, type ToolCall } from 'llm-client'
-import { buildToolContent, previewArgs, runAgentLoop } from './loop'
+import { buildToolContent, previewArgs, runAgentLoop, RELEASED_MEDIA_PLACEHOLDER } from './loop'
 import { ToolRegistry } from './registry'
 import type { AgentTool, ConfirmationRequest, ToolResult } from './types'
 
@@ -36,6 +36,7 @@ function resultWith(toolCalls: ToolCall[]): ChatResult {
         ? { role: 'assistant', content: null, tool_calls: toolCalls }
         : { role: 'assistant', content: 'done' },
     toolCalls,
+    generatedImages: [],
   }
   if (toolCalls.length === 0) toolResult.content = 'done'
   return toolResult
@@ -75,8 +76,7 @@ describe('runAgentLoop', () => {
     expect(result.logs.map((log) => log.code)).toEqual([undefined, 'duplicate_call'])
   })
 
-  it('allows retrying a side-effecting call that failed earlier in the task', async () => {
-    let closeTabCalls = 0
+  it('allows retrying a side-effecting call that failed earlier in the task', async () => {    let closeTabCalls = 0
     const closeTab = vi.fn(async (): Promise<ToolResult> => {
       closeTabCalls += 1
       return closeTabCalls === 1
@@ -380,5 +380,70 @@ describe('confirmation choices', () => {
     expect(seen?.forceConfirm).toBe(false)
     expect(execute).not.toHaveBeenCalled()
     expect(result.logs[0]?.code).toBe('needs_confirmation')
+  })
+
+  it('releases injected media bytes before returning messages and checkpoints', async () => {
+    const dataUrl = 'data:image/png;base64,AAAA'
+    const execute = vi.fn(
+      async (): Promise<ToolResult> => ({
+        ok: true,
+        message: 'fetched',
+        data: { mimeType: 'image/png', imageParts: [dataUrl] },
+      }),
+    )
+    const registry = new ToolRegistry().register(
+      freeFormTool(execute, { name: 'read_page_media', readOnly: true }),
+    )
+
+    mockedCreate
+      .mockResolvedValueOnce(resultWith([toolCall('read_page_media', { url: 'https://a/x.png' })]))
+      .mockResolvedValueOnce(resultWith([]))
+
+    const checkpoints: string[] = []
+    const result = await runAgentLoop({
+      chat: { ...chat, supportsVision: true },
+      tools: registry,
+      messages: [],
+      onCheckpoint: (messages) => checkpoints.push(JSON.stringify(messages)),
+    })
+
+    const serialized = JSON.stringify(result.messages)
+    expect(serialized).not.toContain('base64')
+    expect(serialized).toContain(RELEASED_MEDIA_PLACEHOLDER)
+    // 检查点同样不能带 base64
+    expect(checkpoints.join('\n')).not.toContain('base64')
+    // 工具文本里也不应有 base64，只保留数量
+    expect(serialized).toContain('imageCount')
+  })
+
+  it('collects persist-mode media for the host but not temporary media', async () => {
+    const dataUrl = 'data:image/png;base64,AAAA'
+    const temporary = vi.fn(
+      async (): Promise<ToolResult> => ({
+        ok: true,
+        message: 'fetched',
+        data: { imageParts: [dataUrl], mediaMode: 'temporary' },
+      }),
+    )
+    const persist = vi.fn(
+      async (): Promise<ToolResult> => ({
+        ok: true,
+        message: 'generated',
+        data: { imageParts: [dataUrl], mediaMode: 'persist' },
+      }),
+    )
+    const registry = new ToolRegistry()
+      .register(freeFormTool(temporary, { name: 'read_page_media', readOnly: true }))
+      .register(freeFormTool(persist, { name: 'generate_image' }))
+
+    mockedCreate
+      .mockResolvedValueOnce(resultWith([toolCall('read_page_media', { url: 'https://a/x.png' })]))
+      .mockResolvedValueOnce(resultWith([toolCall('generate_image', { prompt: 'cat' }, 'call_2')]))
+      .mockResolvedValueOnce(resultWith([]))
+
+    const result = await runAgentLoop({ chat: { ...chat, supportsVision: true }, tools: registry, messages: [] })
+
+    expect(result.media).toHaveLength(1)
+    expect(result.media?.[0]).toMatchObject({ kind: 'image', source: 'tool', label: 'generate_image' })
   })
 })

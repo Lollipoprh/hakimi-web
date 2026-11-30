@@ -15,6 +15,8 @@ import type {
   FindElementsResult,
   InsertElementResult,
   InsertPosition,
+  ListPageMediaResult,
+  PageMediaItem,
   PageSnapshot,
   RemoveElementResult,
   ScrollResult,
@@ -239,6 +241,21 @@ function describeElement(element: Element): ElementSummary {
   if (element instanceof HTMLAnchorElement && element.href) {
     summary.href = element.href.slice(0, 200)
   }
+  if (element instanceof HTMLImageElement) {
+    const src = element.getAttribute('src')?.trim()
+    if (src) summary.src = src.slice(0, 500)
+    if (element.currentSrc) summary.currentSrc = element.currentSrc.slice(0, 500)
+    if (element.width) summary.width = element.width
+    if (element.height) summary.height = element.height
+  } else if (element instanceof HTMLVideoElement) {
+    const src = element.getAttribute('src')?.trim()
+    if (src) summary.src = src.slice(0, 500)
+    if (element.currentSrc) summary.currentSrc = element.currentSrc.slice(0, 500)
+    const poster = element.getAttribute('poster')?.trim()
+    if (poster) summary.poster = poster.slice(0, 500)
+    if (element.videoWidth) summary.width = element.videoWidth
+    if (element.videoHeight) summary.height = element.videoHeight
+  }
 
   const disabled =
     ('disabled' in element && Boolean((element as HTMLButtonElement).disabled)) ||
@@ -363,6 +380,84 @@ function findElements(args: Record<string, unknown>): FindElementsResult {
     matches: matches.slice(0, limit).map(describeElement),
     total: matches.length,
   }
+}
+
+// ---------------------------------------------------------------------------
+// 媒体枚举
+// ---------------------------------------------------------------------------
+
+const MEDIA_SELECTOR = 'img, video, canvas'
+
+function isInViewport(element: Element): boolean {
+  const rect = element.getBoundingClientRect()
+  return (
+    rect.width > 0 &&
+    rect.height > 0 &&
+    rect.bottom > 0 &&
+    rect.right > 0 &&
+    rect.top < window.innerHeight &&
+    rect.left < window.innerWidth
+  )
+}
+
+function describeMedia(element: Element): PageMediaItem | null {
+  const base = describeElement(element)
+
+  if (element instanceof HTMLImageElement) {
+    return {
+      ...base,
+      kind: 'image',
+      alt: (element.getAttribute('alt') ?? '').slice(0, 200),
+      naturalWidth: element.naturalWidth,
+      naturalHeight: element.naturalHeight,
+      visible: isInViewport(element),
+    }
+  }
+
+  if (element instanceof HTMLVideoElement) {
+    return {
+      ...base,
+      kind: 'video',
+      naturalWidth: element.videoWidth,
+      naturalHeight: element.videoHeight,
+      visible: isInViewport(element),
+    }
+  }
+
+  if (element instanceof HTMLCanvasElement) {
+    // canvas 没有可下载地址，只报告尺寸，供后续截图类工具使用
+    return {
+      ...base,
+      kind: 'canvas',
+      naturalWidth: element.width,
+      naturalHeight: element.height,
+      visible: isInViewport(element),
+    }
+  }
+
+  return null
+}
+
+function listPageMedia(args: Record<string, unknown>): ListPageMediaResult {
+  const kind = readString(args, 'kind') || 'image'
+  const includeHidden = args.include_hidden === true
+  const limit = Math.min(Math.max(readNumber(args, 'limit', 20, 1, 50), 1), 50)
+
+  const wanted =
+    kind === 'all' ? MEDIA_SELECTOR : kind === 'video' ? 'video' : kind === 'canvas' ? 'canvas' : 'img'
+
+  const items: PageMediaItem[] = []
+  let total = 0
+  for (const element of Array.from(document.querySelectorAll(wanted))) {
+    const item = describeMedia(element)
+    if (!item) continue
+    if (!includeHidden && !item.visible) continue
+    total += 1
+    // 没有地址的图片（纯 CSS 背景、未加载）也返回，便于模型知道它存在
+    if (items.length < limit) items.push(item)
+  }
+
+  return { items, total, truncated: total > items.length }
 }
 
 // ---------------------------------------------------------------------------
@@ -1382,6 +1477,7 @@ type ActionHandler = (args: Record<string, unknown>) => unknown | Promise<unknow
 const handlers: Record<string, ActionHandler> = {
   [MESSAGE_TYPES.GET_PAGE_SNAPSHOT]: () => readPageSnapshot(),
   [MESSAGE_TYPES.FIND_ELEMENTS]: (args) => findElements(args),
+  [MESSAGE_TYPES.LIST_PAGE_MEDIA]: (args) => listPageMedia(args),
   [MESSAGE_TYPES.CLICK_ELEMENT]: (args) => clickElement(args),
   [MESSAGE_TYPES.FILL_INPUT]: (args) => fillInput(args),
   [MESSAGE_TYPES.SELECT_OPTION]: (args) => selectOption(args),

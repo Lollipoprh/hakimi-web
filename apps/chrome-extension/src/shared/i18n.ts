@@ -19,6 +19,9 @@ export const UI_LANGUAGE_KEY = 'uiLanguage'
 
 const zh = {
   'common.save': '保存',
+  'common.saved': '已保存',
+  'common.savedAt': '上次保存：{time}',
+  'common.reset': '重置',
   'common.cancel': '取消',
   'common.delete': '删除',
   'common.edit': '编辑',
@@ -132,6 +135,11 @@ const zh = {
 
   'options.navProviders': '供应商',
   'options.navProvidersDesc': '模型接口与密钥',
+  'options.navMultimodal': '多模态模型',
+  'options.navMultimodalDesc': '图片 / 音频 / 视频模态选择',
+  'options.multimodalTitle': '多模态模型',
+  'options.multimodalDesc':
+    '为每个模态选择已保存的供应商。所选供应商将处理对应模态的识别 / 生成请求。',
   'options.navLimits': '工具限额',
   'options.navLimitsDesc': '轮次、超时等上限',
   'options.navLogs': '运行日志',
@@ -211,6 +219,10 @@ const zh = {
   'providerForm.contextWindowHint': '该模型的上下文窗口上限，用于侧边栏用量进度显示',
   'providerForm.supportsStreaming': '支持流式输出',
   'providerForm.supportsToolCalls': '支持 Tool Calls',
+  'providerForm.supportsVision': '支持图片输入（Vision）',
+  'providerForm.supportsImageGeneration': '支持图片生成',
+  'providerForm.supportsAudio': '支持音频输入',
+  'providerForm.supportsVideo': '支持视频输入',
   'providerForm.saving': '保存中…',
   'providerForm.test': '测试连接',
   'providerForm.testing': '测试中…',
@@ -221,6 +233,27 @@ const zh = {
   'providerForm.errContextWindow': '请填写有效的上下文窗口（正整数）',
   'providerForm.errPermission': '未获得 {origin} 的访问权限，无法测试连接',
   'providerForm.testResult': '{message} · 用时 {ms}ms',
+
+  'multimodal.panelIntro':
+    '为每个模态选择已保存的供应商。所选供应商将处理对应模态的请求。主模型若本身支持图片 / 音频 / 视频，会优先走内建能力，不走这里。',
+  'multimodal.notConfigured': '— 未配置 —',
+  'multimodal.noProviders': '请先在「供应商」中添加至少一个供应商，再来配置多模态模型。',
+  'multimodal.reset': '清除全部',
+  'multimodal.imageTitle': '图片识别',
+  'multimodal.imageHint': '识别桥使用的供应商。主模型本身支持视觉时会优先用主模型，不经过这里。',
+  'multimodal.imageGenTitle': '图片生成',
+  'multimodal.imageGenHint': '生成工具降级路径使用的供应商。主模型本身能生成时会自然返回图片，不经过这里。',
+  'multimodal.audioTitle': '音频识别',
+  'multimodal.audioHint': '音频文件识别使用的供应商。主模型没有原生音频输入协议，一定走识别桥。',
+  'multimodal.videoTitle': '视频识别',
+  'multimodal.videoHint': '视频抽帧识别使用的供应商（需要供应商同时勾选图片能力）。',
+  'multimodal.selectedProvider': '已选：{name} · 模型 {model}',
+  'multimodal.capabilityOff': '警告：{name} 未在供应商表单中勾选对应能力，调用时会失败。',
+  'multimodal.saveLimitsTitle': '已保存媒体上限',
+  'multimodal.saveLimitsHint':
+    '模型回复中的图片、生成工具产出的图片会保存到本地，超出上限时自动淘汰最旧的记录。识别用的临时图片/音频不会保存。填 0 表示不保存。',
+  'multimodal.saveLimitsImages': '图片上限（张）',
+  'multimodal.saveLimitsAudio': '音频上限（条）',
 
   'task.statusRunning': '运行中',
   'task.statusCompleted': '已完成',
@@ -330,6 +363,9 @@ export type MessageKey = keyof typeof zh
 
 const en: Record<MessageKey, string> = {
   'common.save': 'Save',
+  'common.saved': 'Saved',
+  'common.savedAt': 'Last saved: {time}',
+  'common.reset': 'Clear all',
   'common.cancel': 'Cancel',
   'common.delete': 'Delete',
   'common.edit': 'Edit',
@@ -453,6 +489,11 @@ const en: Record<MessageKey, string> = {
 
   'options.navProviders': 'Providers',
   'options.navProvidersDesc': 'Model endpoints and keys',
+  'options.navMultimodal': 'Multimodal Models',
+  'options.navMultimodalDesc': 'Media provider selection',
+  'options.multimodalTitle': 'Multimodal Models',
+  'options.multimodalDesc':
+    'Choose a saved provider for each media kind. The selected provider handles recognition / generation requests for that kind.',
   'options.navLimits': 'Limits',
   'options.navLimitsDesc': 'Rounds and timeouts',
   'options.navLogs': 'Logs',
@@ -534,6 +575,10 @@ const en: Record<MessageKey, string> = {
     'The model context window limit, used by the side panel usage meter',
   'providerForm.supportsStreaming': 'Supports streaming',
   'providerForm.supportsToolCalls': 'Supports tool calls',
+  'providerForm.supportsVision': 'Supports image input (Vision)',
+  'providerForm.supportsImageGeneration': 'Supports image generation',
+  'providerForm.supportsAudio': 'Supports audio input',
+  'providerForm.supportsVideo': 'Supports video input',
   'providerForm.saving': 'Saving…',
   'providerForm.test': 'Test connection',
   'providerForm.testing': 'Testing…',
@@ -544,6 +589,27 @@ const en: Record<MessageKey, string> = {
   'providerForm.errContextWindow': 'Enter a valid context window (positive integer)',
   'providerForm.errPermission': 'No permission for {origin}; cannot test the connection',
   'providerForm.testResult': '{message} · took {ms}ms',
+
+  'multimodal.panelIntro':
+    'Select a saved provider for each media kind below. The selected provider handles recognition / generation requests for that kind. If the main model already supports that media kind natively, it will be used directly.',
+  'multimodal.notConfigured': '— Not configured —',
+  'multimodal.noProviders': 'Add at least one provider under Providers first, then come back here.',
+  'multimodal.reset': 'Clear all',
+  'multimodal.imageTitle': 'Image recognition',
+  'multimodal.imageHint': 'Used by the recognition bridge. If the main model supports vision it is used directly instead.',
+  'multimodal.imageGenTitle': 'Image generation',
+  'multimodal.imageGenHint': 'Fallback provider for the generate_image tool. If the main model can generate images natively, those are returned directly.',
+  'multimodal.audioTitle': 'Audio recognition',
+  'multimodal.audioHint': 'Used for audio file recognition. Main models do not have native audio input; recognition always goes through the bridge.',
+  'multimodal.videoTitle': 'Video recognition',
+  'multimodal.videoHint': 'Used for video frame extraction and recognition (the provider must also have image input enabled).',
+  'multimodal.selectedProvider': 'Selected: {name} · model {model}',
+  'multimodal.capabilityOff': 'Warning: {name} does not have this capability enabled in its provider form. Calls will fail.',
+  'multimodal.saveLimitsTitle': 'Saved media limits',
+  'multimodal.saveLimitsHint':
+    'Images returned by the model and images produced by the generation tool are saved locally. When the limit is exceeded, the oldest records are removed. Temporary recognition media is never saved. Set 0 to disable saving.',
+  'multimodal.saveLimitsImages': 'Image limit (count)',
+  'multimodal.saveLimitsAudio': 'Audio limit (count)',
 
   'task.statusRunning': 'Running',
   'task.statusCompleted': 'Completed',

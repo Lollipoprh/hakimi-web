@@ -18,6 +18,16 @@ export interface ProviderConfig {
   supportsToolCalls: boolean
   /** 模型上下文窗口（tokens），用于侧边栏用量进度；缺省按 DEFAULT_CONTEXT_WINDOW 处理 */
   contextWindow?: number
+  /** 该供应商是否接受图片输入（Vision，图片理解）；缺省 false */
+  supportsVision?: boolean
+  /** 该供应商是否在 Chat Completions 中返回图片（图片生成）；缺省 false。
+   *  与 supportsVision 正交：可以只有"生成"没有"看图"（纯生图模型），反之亦然。
+   *  路由层独立校验，绝不混用。 */
+  supportsImageGeneration?: boolean
+  /** 模型是否接受音频输入；缺省 false */
+  supportsAudio?: boolean
+  /** 模型是否接受视频输入（抽帧后走图片能力，此字段表示允许抽帧）；缺省 false */
+  supportsVideo?: boolean
   createdAt: number
   updatedAt: number
 }

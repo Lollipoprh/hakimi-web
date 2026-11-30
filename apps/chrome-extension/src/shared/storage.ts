@@ -8,6 +8,7 @@ import { decryptInList, encryptInList } from './encryption'
 
 export const PROVIDERS_STORAGE_KEY = 'providers'
 export const DEFAULT_PROVIDER_STORAGE_KEY = 'defaultProviderId'
+export const MULTIMODAL_PROVIDERS_KEY = 'multimodalProviders'
 /**
  * 是否跳过副作用动作的用户确认弹窗。
  * 默认 false：每次 click/fill 等改页面动作都要用户点「确认执行」。
@@ -41,7 +42,7 @@ export async function saveProvider(provider: ProviderConfig): Promise<ProviderCo
   return providers
 }
 
-/** 删除供应商；若删除的是默认项，自动切到剩下的第一个 */
+/** 删除供应商；若删除的是默认项，自动切到剩下的第一个；清理多模态引用 */
 export async function deleteProvider(id: string): Promise<{
   providers: ProviderConfig[]
   defaultProviderId: string | null
@@ -50,6 +51,23 @@ export async function deleteProvider(id: string): Promise<{
   const currentDefault = await loadDefaultProviderId()
   const defaultProviderId =
     currentDefault === id ? (providers[0]?.id ?? null) : currentDefault
+
+  // 清理多模态面板中对已删除供应商的引用
+  const refs = await loadMultimodalProviderRefs()
+  let refsChanged = false
+  const multimodalFields = [
+    'image', 'audio', 'video', 'imageGeneration',
+  ] as const satisfies ReadonlyArray<keyof MultimodalProviderRefs>
+  for (const field of multimodalFields) {
+    if (refs[field] === id) {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      ;(refs as any)[field] = null
+      refsChanged = true
+    }
+  }
+  if (refsChanged) {
+    await saveMultimodalProviderRefs(refs)
+  }
 
   await chrome.storage.local.set({
     [PROVIDERS_STORAGE_KEY]: await encryptInList(providers),
@@ -155,4 +173,80 @@ export async function resetAgentLimits(): Promise<void> {
 
 function isPositiveInt(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value > 0
+}
+
+// ---------- 多模态面板引用 ----------
+
+/** 多模态面板为每个模态选择的供应商引用；每个字段独立可选 */
+export interface MultimodalProviderRefs {
+  /** 图片识别（识别桥）供应商 id */
+  image?: string | null
+  /** 音频识别（识别桥）供应商 id */
+  audio?: string | null
+  /** 视频识别（识别桥）供应商 id */
+  video?: string | null
+  /** 图片生成供应商 id（generate_image 工具降级路径） */
+  imageGeneration?: string | null
+  updatedAt: number
+}
+
+/** 空值默认：所有字段为 null / undefined，updatedAt 为 0 */
+function emptyMultimodalProviderRefs(): MultimodalProviderRefs {
+  return { updatedAt: 0 }
+}
+
+function isMultimodalProviderRefs(value: unknown): value is MultimodalProviderRefs {
+  if (!value || typeof value !== 'object') return false
+  const item = value as Record<string, unknown>
+  const isNullableString = (v: unknown): boolean =>
+    v === null || v === undefined || (typeof v === 'string' && v.length > 0)
+  return (
+    isNullableString(item.image) &&
+    isNullableString(item.audio) &&
+    isNullableString(item.video) &&
+    isNullableString(item.imageGeneration) &&
+    (item.updatedAt === undefined || typeof item.updatedAt === 'number')
+  )
+}
+
+export async function loadMultimodalProviderRefs(): Promise<MultimodalProviderRefs> {
+  const stored = await chrome.storage.local.get(MULTIMODAL_PROVIDERS_KEY)
+  const raw = stored[MULTIMODAL_PROVIDERS_KEY]
+  if (!isMultimodalProviderRefs(raw)) return emptyMultimodalProviderRefs()
+  return { ...emptyMultimodalProviderRefs(), ...raw }
+}
+
+export async function saveMultimodalProviderRefs(
+  refs: MultimodalProviderRefs,
+): Promise<void> {
+  await chrome.storage.local.set({
+    [MULTIMODAL_PROVIDERS_KEY]: { ...refs, updatedAt: Date.now() },
+  })
+}
+
+/**
+ * 根据模态解析识别请求的 ProviderConfig；找不到返回 null。
+ * 调用方据此决定图片模态回退到主模型视觉、音频/视频提示未配置。
+ */
+export function resolveMultimodalProvider(
+  kind: 'image' | 'audio' | 'video',
+  refs: MultimodalProviderRefs,
+  providers: readonly ProviderConfig[],
+): ProviderConfig | null {
+  const id = refs[kind]
+  if (!id) return null
+  return providers.find((p) => p.id === id) ?? null
+}
+
+/**
+ * 解析图片生成的 ProviderConfig；找不到返回 null。
+ * 调用方据此决定：主模型自身能生成就走自然返回，否则拒绝或走 generate_image 工具。
+ */
+export function resolveImageGenerationProvider(
+  refs: MultimodalProviderRefs,
+  providers: readonly ProviderConfig[],
+): ProviderConfig | null {
+  const id = refs.imageGeneration
+  if (!id) return null
+  return providers.find((p) => p.id === id) ?? null
 }

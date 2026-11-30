@@ -164,6 +164,15 @@ const TOOL_ERROR_CODES: readonly string[] = [
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!isPlainObject(message) || typeof message.type !== 'string') return undefined
 
+  // 媒体字节抓取：扩展页面（有 host_permissions）代为跨域下载，
+  // Content Script 受页面 CORS 限制，不能承担这一步
+  if (message.type === MESSAGE_TYPES.FETCH_MEDIA_BYTES) {
+    if (sender.id !== chrome.runtime.id || sender.tab) return undefined
+    const payload = isPlainObject(message.payload) ? message.payload : {}
+    void fetchMediaBytes(payload).then(sendResponse)
+    return true
+  }
+
   const action = ACTION_BY_MESSAGE_TYPE[message.type]
   if (!action) return undefined
 
@@ -642,6 +651,119 @@ function fail(code: ToolErrorCode, message: string): BrowserToolResponse<never> 
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+// ---------------------------------------------------------------------------
+// 媒体字节抓取
+// 只允许 http(s)、只接受图片、限制体积；返回 data URL 供侧边栏图片管线使用。
+// 这里刻意不做「远程 URL 直接交给模型」——那会让模型服务端二次抓取，绕过本机权限。
+// ---------------------------------------------------------------------------
+
+const MEDIA_MAX_BYTES = 6 * 1024 * 1024
+
+const IMAGE_MIME_BY_MAGIC: Array<{ mime: string; test: (bytes: Uint8Array) => boolean }> = [
+  { mime: 'image/jpeg', test: (b) => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff },
+  {
+    mime: 'image/png',
+    test: (b) => b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47,
+  },
+  { mime: 'image/gif', test: (b) => b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46 },
+  {
+    mime: 'image/webp',
+    test: (b) =>
+      b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 &&
+      b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50,
+  },
+]
+
+function sniffImageMime(bytes: Uint8Array): string | null {
+  for (const entry of IMAGE_MIME_BY_MAGIC) {
+    if (bytes.length >= 12 && entry.test(bytes)) return entry.mime
+  }
+  return null
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = ''
+  const chunk = 0x8000
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk))
+  }
+  return btoa(binary)
+}
+
+async function fetchMediaBytes(
+  payload: Record<string, unknown>,
+): Promise<BrowserToolResponse<{ dataUrl: string; mimeType: string; byteLength: number; url: string }>> {
+  const rawUrl = typeof payload.url === 'string' ? payload.url.trim() : ''
+  if (!rawUrl) return fail('invalid_args', '缺少 url')
+
+  let parsed: URL
+  try {
+    parsed = new URL(rawUrl)
+  } catch {
+    return fail('invalid_args', 'url 不是合法地址')
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return fail('invalid_args', '只支持 http/https 地址')
+  }
+
+  const maxBytes =
+    typeof payload.maxBytes === 'number' && payload.maxBytes > 0
+      ? Math.min(payload.maxBytes, MEDIA_MAX_BYTES)
+      : MEDIA_MAX_BYTES
+
+  let response: Response
+  try {
+    response = await fetch(parsed.toString(), {
+      credentials: 'omit',
+      redirect: 'follow',
+      // 不写 HTTP 缓存：媒体只在本次请求内用一次，落盘会长期占空间
+      cache: 'no-store',
+    })
+  } catch (error) {
+    return fail('execution_failed', `下载媒体失败：${describeError(error)}`)
+  }
+
+  if (!response.ok) {
+    return fail('execution_failed', `下载媒体失败：HTTP ${response.status}`)
+  }
+
+  const declaredLength = Number(response.headers.get('content-length') ?? '0')
+  if (declaredLength > maxBytes) {
+    return fail('invalid_args', `媒体体积超过上限（${Math.round(maxBytes / 1024)} KB）`)
+  }
+
+  let buffer: ArrayBuffer
+  try {
+    buffer = await response.arrayBuffer()
+  } catch (error) {
+    return fail('execution_failed', `读取媒体内容失败：${describeError(error)}`)
+  }
+
+  if (buffer.byteLength > maxBytes) {
+    return fail('invalid_args', `媒体体积超过上限（${Math.round(maxBytes / 1024)} KB）`)
+  }
+
+  const bytes = new Uint8Array(buffer)
+  // 以文件头为准，不信任响应的 Content-Type 与页面给的扩展名
+  const sniffed = sniffImageMime(bytes)
+  if (!sniffed) {
+    return fail(
+      'invalid_args',
+      '该地址不是受支持的图片格式（支持 JPEG / PNG / GIF / WebP）；SVG 与视频请改用其他方式',
+    )
+  }
+
+  return {
+    ok: true,
+    data: {
+      dataUrl: `data:${sniffed};base64,${bytesToBase64(bytes)}`,
+      mimeType: sniffed,
+      byteLength: bytes.byteLength,
+      url: parsed.toString(),
+    },
+  }
 }
 
 function describeError(error: unknown): string {

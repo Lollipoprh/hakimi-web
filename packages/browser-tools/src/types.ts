@@ -7,6 +7,7 @@ export type BrowserAction =
   | 'get_active_tab'
   | 'get_page_snapshot'
   | 'find_elements'
+  | 'list_page_media'
   | 'click_element'
   | 'fill_input'
   | 'scroll_page'
@@ -59,7 +60,33 @@ export interface ElementSummary {
   text?: string
   type?: string
   href?: string
+  /** 图片/视频的原始 src 属性（可能为懒加载占位） */
+  src?: string
+  /** 图片/视频实际加载的地址；响应式图片优先用这个 */
+  currentSrc?: string
+  /** 视频封面地址 */
+  poster?: string
+  width?: number
+  height?: number
   disabled?: boolean
+}
+
+/** 页面上的一个媒体元素（图片 / 视频 / canvas） */
+export interface PageMediaItem extends ElementSummary {
+  kind: 'image' | 'video' | 'canvas'
+  /** 媒体自然尺寸；canvas 为画布像素尺寸 */
+  naturalWidth?: number
+  naturalHeight?: number
+  alt?: string
+  /** 是否在视口内可见 */
+  visible: boolean
+}
+
+export interface ListPageMediaResult {
+  items: PageMediaItem[]
+  /** 匹配到的媒体总数（可能大于返回条数） */
+  total: number
+  truncated: boolean
 }
 
 export interface PageSnapshot {

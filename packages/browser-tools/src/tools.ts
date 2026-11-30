@@ -15,6 +15,7 @@ import type {
   FindElementsResult,
   InsertElementResult,
   InsertPosition,
+  ListPageMediaResult,
   NavigateResult,
   PageSnapshot,
   RemoveElementResult,
@@ -99,6 +100,44 @@ export function createBrowserTools(transport: BrowserToolTransport): AgentTool[]
             data.total === 0
               ? '未找到匹配元素'
               : `找到 ${data.total} 个匹配元素，返回了 ${data.matches.length} 个`,
+        )
+      },
+    },
+    {
+      name: 'list_page_media',
+      description:
+        'List images, videos and canvases on the current page together with their addresses (currentSrc/src/poster) and sizes. ' +
+        'Use this to discover media before passing an address to read_page_media. Addresses are page-provided and untrusted.',
+      parameters: {
+        type: 'object',
+        properties: {
+          kind: {
+            type: 'string',
+            enum: ['image', 'video', 'canvas', 'all'],
+            description: 'Media kind to list (default image)',
+          },
+          include_hidden: {
+            type: 'boolean',
+            description: 'Include media that is not visible in the viewport (default false)',
+          },
+          limit: {
+            type: 'integer',
+            minimum: 1,
+            maximum: 50,
+            description: 'Maximum number of items to return (default 20)',
+          },
+        },
+        additionalProperties: false,
+      },
+      readOnly: true,
+      async execute(args): Promise<ToolResult> {
+        const response = await send<ListPageMediaResult>('list_page_media', args)
+        return toResult(
+          response,
+          (data) =>
+            data.total === 0
+              ? '页面上没有匹配的媒体元素'
+              : `共 ${data.total} 个媒体元素，返回了 ${data.items.length} 个${data.truncated ? '（已截断）' : ''}`,
         )
       },
     },

@@ -11,13 +11,22 @@ import {
   deleteProvider,
   loadAgentLimits,
   loadDefaultProviderId,
+  loadMultimodalProviderRefs,
   loadProviders,
   resetAgentLimits,
   saveAgentLimits,
+  saveMultimodalProviderRefs,
   saveProvider,
   setDefaultProvider,
   type AGENT_LIMITS_KEY,
+  type MultimodalProviderRefs,
 } from '../shared/storage'
+import {
+  DEFAULT_MEDIA_LIMITS,
+  loadMediaLimits,
+  saveMediaLimits,
+  type MediaSaveLimits,
+} from '../shared/media-store'
 import {
   LOG_MAX_TASKS,
   LOG_RETENTION_DAYS,
@@ -49,7 +58,7 @@ import {
   type IconName,
 } from '../ui'
 
-type MenuKey = 'providers' | 'limits' | 'logs' | 'general'
+type MenuKey = 'providers' | 'multimodal' | 'limits' | 'logs' | 'general'
 
 interface MenuItem {
   key: MenuKey
@@ -80,6 +89,12 @@ export default function App() {
         label: t('options.navProviders'),
         desc: t('options.navProvidersDesc'),
       },
+      {
+        key: 'multimodal',
+        icon: 'globe',
+        label: t('options.navMultimodal'),
+        desc: t('options.navMultimodalDesc'),
+      },
       { key: 'limits', icon: 'sliders', label: t('options.navLimits'), desc: t('options.navLimitsDesc') },
       { key: 'logs', icon: 'list', label: t('options.navLogs'), desc: t('options.navLogsDesc') },
       {
@@ -104,6 +119,10 @@ export default function App() {
   const [creating, setCreating] = useState(false)
   const [editing, setEditing] = useState<ProviderConfig | null>(null)
 
+  // —— 多模态面板引用
+  const [multimodalRefs, setMultimodalRefs] = useState<MultimodalProviderRefs>({ updatedAt: 0 })
+  const [multimodalSavedAt, setMultimodalSavedAt] = useState<number | null>(null)
+
   // —— 限额（工具调用上限）
   const [limits, setLimits] = useState<AgentLimits>(DEFAULT_AGENT_LIMITS)
   const [limitsLoading, setLimitsLoading] = useState(true)
@@ -115,9 +134,10 @@ export default function App() {
 
   const refreshProviders = useCallback(async () => {
     try {
-      const [list, storedDefault] = await Promise.all([
+      const [list, storedDefault, multimodal] = await Promise.all([
         loadProviders(),
         loadDefaultProviderId(),
+        loadMultimodalProviderRefs(),
       ])
       const effectiveDefault =
         storedDefault && list.some((item) => item.id === storedDefault)
@@ -130,6 +150,7 @@ export default function App() {
 
       setProviders(list)
       setDefaultId(effectiveDefault)
+      setMultimodalRefs(multimodal)
       setStorageError(null)
     } catch (error) {
       setStorageError(
@@ -387,6 +408,19 @@ export default function App() {
             onDelete={handleDelete}
             onSetDefault={handleSetDefault}
             onError={setStorageError}
+          />
+        )}
+
+        {activeMenu === 'multimodal' && (
+          <MultimodalPanel
+            providers={providers}
+            refs={multimodalRefs}
+            savedAt={multimodalSavedAt}
+            onSave={async (refs) => {
+              await saveMultimodalProviderRefs(refs)
+              setMultimodalRefs(refs)
+              setMultimodalSavedAt(Date.now())
+            }}
           />
         )}
 
@@ -807,6 +841,204 @@ function GeneralPanel({ pref, currentLang, onPrefChange }: GeneralPanelProps) {
               }}
             />
           </Field>
+        </div>
+      </Card>
+    </>
+  )
+}
+
+// ———————————————————————————————————— MultimodalPanel ————————————————————————————————————
+
+interface MultimodalPanelProps {
+  providers: ProviderConfig[]
+  refs: MultimodalProviderRefs
+  savedAt: number | null
+  onSave: (refs: MultimodalProviderRefs) => Promise<void>
+}
+
+interface ModalSlot {
+  key: 'image' | 'audio' | 'video' | 'imageGeneration'
+  title: string
+  hint: string
+  capability:
+    | 'supportsVision'
+    | 'supportsAudio'
+    | 'supportsVideo'
+    | 'supportsImageGeneration'
+}
+
+function MultimodalPanel({ providers, refs, savedAt, onSave }: MultimodalPanelProps) {
+  const { t } = useI18n()
+  const [draft, setDraft] = useState<MultimodalProviderRefs>(refs)
+  const [saving, setSaving] = useState(false)
+  const [justSaved, setJustSaved] = useState(false)
+  const [mediaLimits, setMediaLimits] = useState<MediaSaveLimits>(DEFAULT_MEDIA_LIMITS)
+
+  useEffect(() => {
+    setDraft(refs)
+  }, [refs])
+
+  useEffect(() => {
+    void loadMediaLimits().then(setMediaLimits)
+  }, [])
+
+  const slots: ModalSlot[] = [
+    { key: 'image', title: t('multimodal.imageTitle'), hint: t('multimodal.imageHint'), capability: 'supportsVision' },
+    { key: 'imageGeneration', title: t('multimodal.imageGenTitle'), hint: t('multimodal.imageGenHint'), capability: 'supportsImageGeneration' },
+    { key: 'audio', title: t('multimodal.audioTitle'), hint: t('multimodal.audioHint'), capability: 'supportsAudio' },
+    { key: 'video', title: t('multimodal.videoTitle'), hint: t('multimodal.videoHint'), capability: 'supportsVideo' },
+  ]
+
+  // 空选项的"未配置"选项 + 所有已保存供应商
+  const providerOptions = useMemo(
+    () => [
+      { value: '', label: t('multimodal.notConfigured') },
+      ...providers.map((p) => ({ value: p.id, label: `${p.name} — ${p.model}` })),
+    ],
+    [providers, t],
+  )
+
+  async function handleSave() {
+    setSaving(true)
+    try {
+      await onSave(draft)
+      await saveMediaLimits(mediaLimits)
+      setJustSaved(true)
+      setTimeout(() => setJustSaved(false), 2000)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  function handleReset() {
+    setDraft({ updatedAt: 0 })
+  }
+
+  if (providers.length === 0) {
+    return (
+      <>
+        <PageHeader
+          title={t('options.multimodalTitle')}
+          description={t('options.multimodalDesc')}
+        />
+        <Card>
+          <Alert tone="info">
+            {t('multimodal.noProviders')}
+          </Alert>
+        </Card>
+      </>
+    )
+  }
+
+  return (
+    <>
+      <PageHeader
+        title={t('options.multimodalTitle')}
+        description={t('options.multimodalDesc')}
+      />
+
+      <Card>
+        <p style={{ margin: 0, fontSize: fontSize.sm, color: color.textMuted, lineHeight: 1.7 }}>
+          {t('multimodal.panelIntro')}
+        </p>
+
+        <div style={{ marginTop: space.lg, display: 'flex', flexDirection: 'column', gap: space.xl }}>
+          {slots.map((slot) => {
+            const selectedId = draft[slot.key] ?? ''
+            const selected = providers.find((p) => p.id === selectedId)
+            const capabilityOn = selected ? selected[slot.capability] === true : false
+
+            return (
+              <div
+                key={slot.key}
+                style={{
+                  padding: space.md,
+                  border: `1px solid ${color.border}`,
+                  borderRadius: 8,
+                  background: color.surfaceSubtle,
+                }}
+              >
+                <Field label={slot.title} hint={slot.hint}>
+                  <Select
+                    value={selectedId}
+                    style={{ maxWidth: 400 }}
+                    options={providerOptions}
+                    onChange={(event) => {
+                      const next = event.target.value || null
+                      setDraft((prev) => ({ ...prev, [slot.key]: next }))
+                    }}
+                  />
+                </Field>
+                {selected && (
+                  <div
+                    style={{
+                      marginTop: space.sm,
+                      fontSize: fontSize.sm,
+                      color: capabilityOn ? color.textMuted : color.warning,
+                    }}
+                  >
+                    {capabilityOn
+                      ? t('multimodal.selectedProvider', { name: selected.name, model: selected.model, url: selected.baseUrl })
+                      : t('multimodal.capabilityOff', { name: selected.name })}
+                  </div>
+                )}
+              </div>
+            )
+          })}
+        </div>
+
+        <div style={{ marginTop: space.xl }}>
+          <div style={{ fontSize: fontSize.md, fontWeight: 600, marginBottom: space.sm }}>
+            {t('multimodal.saveLimitsTitle')}
+          </div>
+          <p style={{ margin: 0, fontSize: fontSize.sm, color: color.textMuted, lineHeight: 1.7 }}>
+            {t('multimodal.saveLimitsHint')}
+          </p>
+          <div style={{ display: 'flex', gap: space.xl, marginTop: space.md }}>
+            <Field label={t('multimodal.saveLimitsImages')}>
+              <Input
+                type="number"
+                min={0}
+                max={500}
+                value={String(mediaLimits.images)}
+                onChange={(event) =>
+                  setMediaLimits((prev) => ({ ...prev, images: Number(event.target.value) || 0 }))
+                }
+                style={{ width: 120 }}
+              />
+            </Field>
+            <Field label={t('multimodal.saveLimitsAudio')}>
+              <Input
+                type="number"
+                min={0}
+                max={500}
+                value={String(mediaLimits.audio)}
+                onChange={(event) =>
+                  setMediaLimits((prev) => ({ ...prev, audio: Number(event.target.value) || 0 }))
+                }
+                style={{ width: 120 }}
+              />
+            </Field>
+          </div>
+        </div>
+
+        <div style={{ display: 'flex', gap: space.md, marginTop: space.xl }}>
+          <Button
+            variant="primary"
+            loading={saving}
+            disabled={justSaved}
+            onClick={() => void handleSave()}
+          >
+            {justSaved ? t('common.saved') : t('common.save')}
+          </Button>
+          <Button variant="secondary" onClick={handleReset}>
+            {t('multimodal.reset')}
+          </Button>
+          {savedAt && (
+            <span style={{ fontSize: fontSize.sm, color: color.textMuted, alignSelf: 'center' }}>
+              {t('common.savedAt', { time: new Date(savedAt).toLocaleTimeString() })}
+            </span>
+          )}
         </div>
       </Card>
     </>

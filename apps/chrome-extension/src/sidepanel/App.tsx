@@ -27,6 +27,10 @@ import {
 } from 'agent-core'
 import { createBrowserTools } from 'browser-tools'
 import { createFileTools } from './file-tools'
+import { createGenerateImageTool } from './tools/generate-image'
+import { createReadPageMediaTool } from './tools/read-page-media'
+import { createRecognizeImageTool } from './tools/recognize-image'
+import { loadMediaLimits, saveMediaBatch } from '../shared/media-store'
 import { createOfficeTools } from './office-tools'
 import { createOfficeWriteTools } from './office-write-tools'
 import {
@@ -79,8 +83,11 @@ import {
   UNSAFE_SKIP_CONFIRM_KEY,
   loadAgentLimits,
   loadDefaultProvider,
+  loadMultimodalProviderRefs,
   loadProviders,
   loadSkipConfirm,
+  resolveImageGenerationProvider,
+  resolveMultimodalProvider,
   saveSkipConfirm,
   setDefaultProvider,
 } from '../shared/storage'
@@ -1311,9 +1318,58 @@ export default function App() {
         const fileTools = createFileTools(sessionId)
         const officeTools = createOfficeTools(sessionId)
         const officeWriteTools = createOfficeWriteTools(sessionId)
+
+        // generate_image 工具注册：
+        // - 与主模型自然返回图片互斥（supportsImageGeneration=true 时不注册）
+        // - 仅当多模态面板已配置 imageGeneration 引用且引用供应商声明了该能力时注册
+        // 先等 multimodal refs 异步加载（下面在 await loadMultimodalProviderRefs 里处理）
+        let generateImageTool: ReturnType<typeof createGenerateImageTool> | null = null
+        let generateImageReady = false
+
+        // 图片理解的两条互斥路径：
+        // - 主模型有视觉：read_page_media 把图片注入上下文，自己看
+        // - 主模型纯文本：recognize_image 让配置的视觉模型看，只把文字结论交回来
+        const mainHasVision = provider.supportsVision === true
+        let recognizeImageTool: ReturnType<typeof createRecognizeImageTool> | null = null
+
+        try {
+          const multimodalRefs = await loadMultimodalProviderRefs()
+          // providers 是从 storage 读取的完整列表（useState 里已加载）
+          const genProvider = resolveImageGenerationProvider(multimodalRefs, providers)
+          const mainGeneratesNatively = provider.supportsImageGeneration === true
+          generateImageReady = !mainGeneratesNatively
+            && genProvider !== null
+            && genProvider.supportsImageGeneration === true
+          if (generateImageReady && genProvider) {
+            generateImageTool = createGenerateImageTool(genProvider)
+          }
+
+          if (!mainHasVision) {
+            const visionProvider = resolveMultimodalProvider('image', multimodalRefs, providers)
+            if (visionProvider && visionProvider.supportsVision === true) {
+              recognizeImageTool = createRecognizeImageTool(visionProvider)
+            }
+          }
+        } catch {
+          // 读取多模态 refs 失败时静默降级，不阻断对话
+          console.warn('[multimodal] 读取多模态引用失败，媒体工具不可用')
+        }
+
+        // 页面媒体读取：把 list_page_media 给出的地址下载成图片证据（仅视觉主模型需要）
+        const readPageMediaTool = mainHasVision ? createReadPageMediaTool() : null
+
         // 只读工具在超限时会被优先淘汰，因此记录该标记供日志层使用
+        const allTools = [
+          ...browserTools,
+          ...fileTools,
+          ...officeTools,
+          ...officeWriteTools,
+          ...(readPageMediaTool ? [readPageMediaTool] : []),
+          ...(recognizeImageTool ? [recognizeImageTool] : []),
+          ...(generateImageTool ? [generateImageTool] : []),
+        ]
         const readOnlyNames = new Set(
-          [...browserTools, ...fileTools, ...officeTools, ...officeWriteTools]
+          allTools
             .filter((tool) => tool.readOnly)
             .map((tool) => tool.name),
         )
@@ -1321,6 +1377,9 @@ export default function App() {
         for (const tool of fileTools) registry.register(tool)
         for (const tool of officeTools) registry.register(tool)
         for (const tool of officeWriteTools) registry.register(tool)
+        if (readPageMediaTool) registry.register(readPageMediaTool)
+        if (recognizeImageTool) registry.register(recognizeImageTool)
+        if (generateImageTool) registry.register(generateImageTool)
 
         const result = await runAgentLoop({
           chat: {
@@ -1329,6 +1388,7 @@ export default function App() {
             model: provider.model,
             supportsStreaming: provider.supportsStreaming,
             supportsToolCalls: true,
+            supportsVision: provider.supportsVision === true,
           },
           tools: registry,
           messages: requestMessages,
@@ -1377,6 +1437,27 @@ export default function App() {
 
         runUsage = result.usage ?? null
         runLastPromptTokens = result.lastPromptTokens ?? result.usage?.promptTokens
+
+        // 保存模型产出（生成图片等）；识别用的临时媒体不会出现在 result.media 里
+        if (result.media && result.media.length > 0) {
+          try {
+            const limits = await loadMediaLimits()
+            await saveMediaBatch(
+              result.media.map((item) => ({
+                sessionId,
+                kind: item.kind,
+                mimeType: item.mimeType,
+                dataUrl: item.dataUrl,
+                source: item.source,
+                ...(item.label ? { label: item.label } : {}),
+              })),
+              limits,
+            )
+          } catch (error) {
+            // 保存失败不影响对话本身
+            console.warn('[media] 保存媒体失败', error)
+          }
+        }
 
         taskStatus =
           result.stopReason === 'completed'
@@ -2847,11 +2928,18 @@ function estimateTokens(text: string): number {
   return Math.ceil(cjk + (text.length - cjk) / 4)
 }
 
-function estimateMessagesTokens(messages: Array<{ content: string | null }>): number {
-  return messages.reduce(
-    (sum, message) => sum + estimateTokens(message.content ?? ''),
-    0,
-  )
+function estimateMessagesTokens(
+  messages: Array<{ content: string | import('llm-client').ChatContentPart[] | null }>,
+): number {
+  return messages.reduce((sum, message) => {
+    const c = message.content
+    if (c === null || c === undefined) return sum
+    if (typeof c === 'string') return sum + estimateTokens(c)
+    // ChatContentPart[]：只计 text parts，image_url parts 单独处理（未接入估算时忽略）
+    let text = ''
+    for (const part of c) if (part.type === 'text') text += part.text
+    return sum + estimateTokens(text)
+  }, 0)
 }
 
 /** /compact 的确定性摘要只用本地时钟与固定状态词，不依赖界面语言 */
