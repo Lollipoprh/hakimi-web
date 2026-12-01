@@ -41,9 +41,9 @@ export const MEDIA_RECOGNITION_KINDS_KEY = 'mediaRecognitionKinds'
  */
 export const HISTORY_AUTO_EXPAND_KEY = 'historyAutoExpand'
 
-export type MediaRecognitionKind = 'image' | 'audio'
+export type MediaRecognitionKind = 'image'
 
-const ALL_MEDIA_RECOGNITION_KINDS: readonly MediaRecognitionKind[] = ['image', 'audio']
+const ALL_MEDIA_RECOGNITION_KINDS: readonly MediaRecognitionKind[] = ['image']
 
 /** 默认全部关闭：识别工具仍然注册，但只有用户明确要求时才读取 */
 const DEFAULT_MEDIA_RECOGNITION_KINDS: readonly MediaRecognitionKind[] = []
@@ -88,10 +88,6 @@ export async function deleteProvider(id: string): Promise<{
   let refsChanged = false
   if (refs.image?.providerId === id) {
     refs.image = null
-    refsChanged = true
-  }
-  if (refs.audio?.providerId === id) {
-    refs.audio = null
     refsChanged = true
   }
   if (refs.imageGeneration?.providerId === id) {
@@ -207,7 +203,6 @@ function normalizeProvider(stored: ProviderConfig): ProviderConfig {
     supportsStreaming?: unknown
     supportsToolCalls?: unknown
     supportsVision?: unknown
-    supportsAudio?: unknown
     supportsImageGeneration?: unknown
     contextWindow?: unknown
   }
@@ -216,7 +211,6 @@ function normalizeProvider(stored: ProviderConfig): ProviderConfig {
     supportsStreaming: legacy.supportsStreaming !== false,
     supportsToolCalls: legacy.supportsToolCalls !== false,
     supportsVision: legacy.supportsVision === true,
-    supportsAudio: legacy.supportsAudio === true,
     supportsImageGeneration: legacy.supportsImageGeneration === true,
     contextWindow: normalizeContextWindow(legacy.contextWindow),
   }
@@ -332,8 +326,6 @@ export interface MultimodalModelRef {
 export interface MultimodalProviderRefs {
   /** 图片识别（识别桥） */
   image?: MultimodalModelRef | null
-  /** 音频识别（识别桥） */
-  audio?: MultimodalModelRef | null
   /** 图片生成（generate_image 工具降级路径） */
   imageGeneration?: MultimodalModelRef | null
   updatedAt: number
@@ -365,7 +357,6 @@ export async function loadMultimodalProviderRefs(): Promise<MultimodalProviderRe
   const item = raw as Record<string, unknown>
   return {
     image: normalizeMultimodalRef(item.image, providers),
-    audio: normalizeMultimodalRef(item.audio, providers),
     imageGeneration: normalizeMultimodalRef(item.imageGeneration, providers),
     updatedAt: typeof item.updatedAt === 'number' ? item.updatedAt : 0,
   }
@@ -413,15 +404,14 @@ function resolveTargetFromRef(
 }
 
 /**
- * 解析图片 / 音频识别使用的目标；找不到返回 null。
- * 调用方据此决定图片模态回退到主模型视觉、音频提示未配置。
+ * 解析图片识别使用的目标；找不到返回 null。
+ * 调用方据此决定图片模态是否回退到主模型视觉。
  */
-export function resolveMultimodalTarget(
-  kind: 'image' | 'audio',
+export function resolveImageRecognitionTarget(
   refs: MultimodalProviderRefs,
   providers: readonly ProviderConfig[],
 ): MultimodalTarget | null {
-  return resolveTargetFromRef(refs[kind], providers)
+  return resolveTargetFromRef(refs.image, providers)
 }
 
 /**

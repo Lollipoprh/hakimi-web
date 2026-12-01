@@ -9,7 +9,7 @@ The extension is a pure Manifest V3 Chrome extension — no backend, no local se
 ## Features
 
 - **Side Panel chat UI** — task input, streaming output, stop button, multiple persisted sessions (new / switch / delete) with task history.
-- **Provider settings page** — add / edit / delete / select providers (Base URL, API Key, a per-model table with streaming / tool-call / vision / audio / image-generation capabilities) plus a connection test.
+- **Provider settings page** — add / edit / delete / select providers (Base URL, API Key, a per-model table with streaming / tool-call / vision / image-generation capabilities) plus a connection test.
 - **LLM client** — OpenAI-compatible Chat Completions, non-streaming and SSE streaming, multi-turn context, timeouts and cancellation.
 - **Agent loop** — tool-call parsing, argument validation, bounded rounds (50 by default), duplicate-call detection, execution logs.
 - **Browser tools** — 20 tools: page reading, element lookup, click, fill, scroll, wait, verify, navigation, select, media discovery, declarative DOM edits (text / attribute / style / remove / insert), plus tab management (list / new / switch / close).

@@ -119,7 +119,7 @@ export interface AgentToolLog {
 
 /** 任务产出的、需要宿主持久化的媒体 */
 export interface AgentMediaItem {
-  kind: 'image' | 'audio'
+  kind: 'image'
   mimeType: string
   /** data URL；调用方负责按设置中的上限决定是否落库 */
   dataUrl: string

@@ -73,7 +73,7 @@ export interface ElementSummary {
 
 /** 页面上的一个媒体元素（图片 / 视频 / 音频 / canvas） */
 export interface PageMediaItem extends ElementSummary {
-  kind: 'image' | 'video' | 'audio' | 'canvas'
+  kind: 'image' | 'video' | 'canvas'
   /** 媒体自然尺寸；canvas 为画布像素尺寸 */
   naturalWidth?: number
   naturalHeight?: number

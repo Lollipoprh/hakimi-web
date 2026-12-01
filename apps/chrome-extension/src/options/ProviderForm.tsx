@@ -113,7 +113,6 @@ export default function ProviderForm({ initial, onSubmit, onCancel }: ProviderFo
     if (model.supportsStreaming) labels.push(t('providerForm.capStreaming'))
     if (model.supportsToolCalls) labels.push(t('providerForm.capToolCalls'))
     if (model.supportsVision) labels.push(t('providerForm.capVision'))
-    if (model.supportsAudio) labels.push(t('providerForm.capAudio'))
     if (model.supportsImageGeneration) labels.push(t('providerForm.capImageGeneration'))
     return labels.length > 0 ? labels.join(' · ') : t('providerForm.capNone')
   }
@@ -558,14 +557,6 @@ export default function ProviderForm({ initial, onSubmit, onCancel }: ProviderFo
                               updateModelAt(index, { supportsVision: event.target.checked })
                             }
                             label={t('providerForm.capVision')}
-                          />
-                          <Checkbox
-                            size="sm"
-                            checked={model.supportsAudio}
-                            onChange={(event) =>
-                              updateModelAt(index, { supportsAudio: event.target.checked })
-                            }
-                            label={t('providerForm.capAudio')}
                           />
                           <Checkbox
                             size="sm"

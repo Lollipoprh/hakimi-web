@@ -28,7 +28,6 @@ describe('createModelConfig', () => {
       supportsStreaming: true,
       supportsToolCalls: true,
       supportsVision: false,
-      supportsAudio: false,
       supportsImageGeneration: false,
       contextWindow: DEFAULT_CONTEXT_WINDOW,
     })
@@ -48,15 +47,15 @@ describe('normalizeModelConfigs', () => {
 
   it('对象条目只读取合法字段，缺失的用 fallback 补', () => {
     const models = normalizeModelConfigs(
-      [{ id: 'a', supportsVision: true, contextWindow: 32000, supportsAudio: 'yes' }],
-      { supportsAudio: true, supportsImageGeneration: true },
+      [{ id: 'a', supportsVision: true, contextWindow: 32000, supportsImageGeneration: 'yes' }],
+      { supportsToolCalls: false, supportsImageGeneration: true },
     )
     expect(models[0]).toMatchObject({
       id: 'a',
       supportsVision: true,
       contextWindow: 32000,
+      supportsToolCalls: false,
       // 非法类型被忽略，回落到 fallback
-      supportsAudio: true,
       supportsImageGeneration: true,
     })
   })

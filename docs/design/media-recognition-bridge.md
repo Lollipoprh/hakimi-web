@@ -2,10 +2,10 @@
 
 | 项目 | 内容 |
 | --- | --- |
-| 状态 | 草案 v5（2026-11-30）；2026-12-01 按代码回填：图片 / 音频识别桥已落地，但参数以 URL 为准（`list_page_media` 返回 `currentSrc` / `src`，不使用 media id），超时统一 120s；`list_file_media` / `read_file_media` / `capture_page_screenshot` 与音频落库未实现 |
+| 状态 | 草案 v5（2026-11-30）；2026-12-01 按代码回填：**仅图片识别桥在线**（`recognize_image`，参数以 URL 为准，超时 120s）；**音频能力已于 2026-12-01 整体移除（暂不做）**，`recognize_audio`、音频附件、播放、`supportsAudio` 与音频识别设置均已删除，下文音频章节仅作为未来设计保留；`list_file_media` / `read_file_media` / `capture_page_screenshot` 仍未实现 |
 | 目标版本 | v1.2（与 `multimodal-input.md` 同一版本） |
-| 关系 | 细化 `docs/design/multimodal-input.md`：复用其图片管线、附件存储与页面截图（文档媒体未实现）；**识别模型复用已保存的 `ProviderConfig` 中的某个模型**，通过「多模态模型」设置面板（与供应商同级，第 2 位）为每个模态选择一个模型。新增识别调用、自动识别开关、图片附件保存（音频保存未落地）；`packages/llm-client` 音频内容分片；`packages/agent-core` 工具级超时与识别用量；设置页保存上限；i18n |
-| 影响范围 | `ProviderModelConfig` 逐模型能力（vision / audio）；多模态面板（引用存储 + UI）；Side Panel 媒体清单、路由、识别调用、自动识别开关、图片附件保存（音频保存未落地）；`packages/llm-client` 音频内容分片；`packages/agent-core` 工具级超时与识别用量；设置页保存上限；i18n |
+| 关系 | 细化 `docs/design/multimodal-input.md`：复用其图片管线、附件存储与页面截图（文档媒体未实现）；**识别模型复用已保存的 `ProviderConfig` 中的某个模型**，通过「多模态模型」设置面板（与供应商同级，第 2 位）为每个模态选择一个模型。新增识别调用、自动识别开关、图片附件保存；`packages/agent-core` 工具级超时与识别用量；设置页保存上限；i18n |
+| 影响范围 | `ProviderModelConfig` 逐模型能力（vision）；多模态面板（引用存储 + UI）；Side Panel 媒体清单、路由、识别调用、自动识别开关、图片附件保存；`packages/agent-core` 工具级超时与识别用量；设置页保存上限；i18n |
 | 不在本期 | 独立识别模型存储（v2 已简化）、页面音频捕获（`tabCapture`）、视频整体不做（页面视频多为流媒体、抽帧只覆盖直链、原生 video content part 不统一）、DRM / MSE 媒体、实时流式识别、云端 ASR 服务、全量自动识别、自动路由回退、`generate_image` 工具（见 `multimodal-input.md` §12） |
 
 ## 0. 结论
@@ -19,7 +19,7 @@
    - `recognize_audio`：一次一段音频，要求带时间戳的转写 / 回答。
 6. **成本只在工具调用时产生**。单轮最多 3 次识别、图片单次最多 2 张、音频单次 1 段；没有“每轮固定识别费”。
 7. **页面媒体采集仍有现实边界**：页面图片 / Canvas 可截图裁剪；页面音频需要 `tabCapture`，本期不做；上传音频可行（`input_audio`）。
-8. **会话媒体可回看**：用户上传的图片与音频在发送后落 IndexedDB；设置里分别配置**每会话**和**全部会话合计**的保留数量上限，超出按最旧清理。
+8. **会话媒体可回看**：用户上传的图片与音频在发送后落 IndexedDB；设置里配置**每会话**的保留数量上限（当前实现只做每会话，不做全部会话合计），超出按最旧清理，消息里保留 `[文件名]` 占位。
 9. 预计 **16–20 人日**（含 P0），分 P0–P4；比带自动预识别的版本多出音频持久化、播放器与保存上限设置。
 
 ---
@@ -53,7 +53,7 @@
 | 能力 | 位置 | 复用方式 |
 | --- | --- | --- |
 | 图片校验 / 缩放 / 重编码 | `apps/chrome-extension/src/shared/image-pipeline.ts`（已实现） | `recognize_image` 的图片输入直接复用 |
-| 附件元数据与 Blob 存储 | `apps/chrome-extension/src/shared/media-store.ts`、`session-images.ts`（已实现） | 用户上传的图片；音频暂不落库 |
+| 附件元数据与 Blob 存储 | `apps/chrome-extension/src/shared/media-store.ts`、`session-images.ts`、`session-audios.ts`（已实现） | 用户上传的图片与音频，均按会话上限淘汰 |
 | 页面截图 | `apps/chrome-extension/src/background/region-overlay.ts` + `shared/image-pipeline.ts`（已实现，用户画框） | 页面图片 / Canvas 裁剪 |
 | 文档媒体 | `packages/office-parser/src/media.ts`（未实现；当前只输出 `images-omitted`） | docx / xlsx 内嵌图片 |
 | 供应商存储与密钥加密 | `apps/chrome-extension/src/shared/storage.ts`、`encryption.ts` | 识别模型配置沿用同样的加密与存储纪律 |
@@ -128,7 +128,7 @@
 | 媒体来源 | 主模型多模态 | 主模型纯文本 + Tool Calls |
 | --- | --- | --- |
 | 用户上传 / 粘贴 / 主动截图的图片 | `direct`（默认）；用户选择识别时 `bridge` | `bridge`（需开关 + 配置）；无 tool calls 时 `unsupported` |
-| 用户上传的音频 | `bridge` | `bridge`；无 tool calls 时 `unsupported` |
+| 用户上传的音频 | 已移除（2026-12-01 暂不做） | — |
 | 页面图片 / Canvas | 开关关：`ignore`；开关开：`bridge`（主模型决定是否调用 `recognize_image`） | 开关开：`bridge`；开关关：`ignore` |
 | 页面音频 | 开关开也返回「暂不支持页面音频」 | 同左 |
 | 文档内嵌图片（模型工具读取） | `bridge`（`recognize_image`）或 `direct`（`read_file_media`，用户显式加入对话） | `bridge` |
@@ -322,12 +322,11 @@ export interface SessionRecord {
 
 ### 6.5 上传入口
 
-- 输入区回形针菜单增加「添加媒体…」，接受 `image/*`、`audio/*`；图片最多 4 张 / 条消息，音频最多 2 段。
-- 图片 → 归一化 → 草稿缩略图；发送后写入 IndexedDB（受 `maxImagesPerSession` 约束）。
-- 音频 → 读取时长 → 草稿卡片；发送后写入 IndexedDB（受 `maxAudioPerSession` 约束），可在会话里播放。
-- 拖拽音频文件仍按现有「绑定文件」处理，之后用 `list_file_media` / `recognize_*` 读取；不要同时创建草稿，避免同一文件两份。
-- 纯文本主模型 + 开关关闭时，添加媒体触发「先开启媒体识别」的轻提示；多模态主模型添加图片可直接发送。
-- **允许纯媒体消息**：输入为空但有图片 / 音频草稿时 `canSend` 为 true；任务目标与空会话标题用 `sidepanel.mediaOnlyGoal`（「查看媒体」）兜底，不因为没文字而卡住发送。
+- 输入区回形针菜单提供「添加图片…」，接受 `image/*`；图片最多 4 张 / 条消息。
+- 图片 → `image-pipeline.ts` 归一化 → 草稿缩略图；发送后写入 IndexedDB（受每会话图片上限约束）。
+- 拖拽图片进入草稿；其余文件仍按「绑定文件」处理，避免同一文件两份。
+- **允许纯图片消息**：输入为空但有图片草稿时 `canSend` 为 true；任务目标与空会话标题用 `sidepanel.imageOnlyGoal` 兜底。
+- 音频附件、播放、识别与相关设置已移除（2026-12-01 暂不做）。
 
 ---
 
@@ -739,7 +738,7 @@ const tools = [
 
 - 识别工具按能力与配置注册，**不受输入区「自动识别」开关控制**；开关只影响系统提示词是否允许主模型主动读取该模态。
 - 主模型有视觉时用 `read_page_media` 把图片注入上下文；纯文本时改用 `recognize_image`，两条路径互斥。
-- 音频始终走识别桥：主模型没有原生音频输入协议。
+- 页面音频只能走识别桥；用户附加的音频在主模型 `supportsAudio` 时直接发送 `input_audio`，不依赖工具调用。
 - `list_page_media` 是只读元数据工具，始终注册；它不发字节。
 - 当前没有 `list_file_media` / `read_file_media` / `capture_page_screenshot`；页面截图由用户手动画框触发。
 
@@ -867,6 +866,8 @@ const timeoutMs = Math.min(tool.timeoutMs ?? limits.toolTimeoutMs, MAX_TOOL_TIME
 
 ### 11.2 保存上限设置
 
+> 实现状态（2026-12-01）：当前代码只保留**每会话图片上限**，设置项为 `mediaSaveLimits = { images }`（默认 50，硬字节上限 96MB）；音频相关字段与上限已随音频能力移除。全局总数上限、`keepMessageId` 与启动时全量裁剪尚未实现。下面的 `MediaRetentionSettings` 是完整设计目标。
+
 新增一个全局设置，同时控制**每个会话**和**全部会话合计**保留多少媒体：
 
 ```ts
@@ -930,7 +931,7 @@ export async function pruneGlobalMedia(
 - 保存图片 / 音频时：插入记录 → 先按 `kind` 应用**每会话**数量上限（按 `createdAt` 从旧到新删除）→ 再按 `kind` 应用**全局总数**上限（跨会话按 `createdAt` 从旧到新删除）。图片和音频互不占用对方的数量名额。
 - 全局裁剪会动到未打开会话的媒体：它们的 `attachments` 引用仍在，下次打开时显示「已按保存上限清理」；这是「总数上限」的必然结果，UI 不假装媒体还在。
 - **当前运行的消息不参与裁剪**：裁剪时传 `keepMessageId`，优先删除更早消息的媒体；否则当上限小于本条消息的媒体数（例如上限 1、本条 2 段音频，或全局上限 1、本条 2 张图）时，识别工具会在运行中找不到刚保存的文件。运行结束后或下次加载会话时再补裁剪，允许此刻临时超过全局上限。
-- 消息记录里的 `attachments` 引用**不删除**：Blob 被清理后，气泡显示占位「已按保存上限清理」，文字与识别结果仍在。图片缩略图保留，点开大图时提示原图已清理；音频显示「音频已清理，请重新上传」。`persisted: true` 只表示发送时写过 Blob，后续可能被上限清理，UI 必须以实际读取结果为准。
+- 消息记录里的媒体引用会被**改写为 `missing`**：图片与音频都只保留文件名，气泡与模型上下文显示 `[文件名]`；文字与识别结果不受影响。`stored` 只表示当前仍有 Blob，UI 以实际读取结果为准。
 - 达到硬字节上限或 `navigator.storage.estimate()` 使用率 >80%：先删最旧媒体，仍不够则拒绝新写入并提示；当前运行仍可使用内存中的媒体完成识别。
 - `clearSessionMessages` / `deleteSession`：按 `sessionId` 删除图片、音频 Blob。
 - 启动后异步执行一次全量裁剪，处理「用户调低上限」和旧版本遗留的超额数据。

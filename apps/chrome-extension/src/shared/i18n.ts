@@ -148,7 +148,6 @@ const zh = {
   'sidepanel.autoRecognizeMedia': '自动识别媒体',
   'sidepanel.autoRecognizeMediaTitle': '选择模型可以主动识别的媒体类型；不勾选时仅在你明确要求时读取',
   'sidepanel.mediaKindImage': '图片',
-  'sidepanel.mediaKindAudio': '音频',
   'sidepanel.streaming': '流式输出',
   'sidepanel.nonStreaming': '非流式输出',
   'sidepanel.stop': '停止',
@@ -157,7 +156,7 @@ const zh = {
   'options.navProviders': '供应商',
   'options.navProvidersDesc': '模型接口与密钥',
   'options.navMultimodal': '多模态模型',
-  'options.navMultimodalDesc': '图片 / 音频 / 视频模态选择',
+  'options.navMultimodalDesc': '图片识别与图片生成模型选择',
   'options.multimodalTitle': '多模态模型',
   'options.multimodalDesc':
     '为每个模态选择一个模型。下拉只列出开启了对应能力的模型，并按供应商分组。',
@@ -248,7 +247,6 @@ const zh = {
   'providerForm.capStreaming': '流式',
   'providerForm.capToolCalls': 'Tools',
   'providerForm.capVision': '图片输入',
-  'providerForm.capAudio': '音频输入',
   'providerForm.capImageGeneration': '图片生成',
   'providerForm.capNone': '仅文本',
   'providerForm.modelNameLabel': '模型名',
@@ -298,15 +296,12 @@ const zh = {
   'multimodal.imageGenTitle': '图片生成',
   'multimodal.imageGenHint':
     'generate_image 工具使用的模型。主模型本身能生成时会自然返回图片，不经过这里。',
-  'multimodal.audioTitle': '音频识别',
-  'multimodal.audioHint': '音频文件识别使用的模型。主模型没有原生音频输入协议，一定走识别桥。',
   'multimodal.selectedProvider': '已选：{name} · {model}',
   'multimodal.capabilityOff': '警告：{name} · {model} 未开启对应能力，调用时会失败。',
   'multimodal.saveLimitsTitle': '已保存媒体上限',
   'multimodal.saveLimitsHint':
-    '用户上传的图片、模型回复与生成工具产出的图片会按会话保存在本地，每个会话超出上限时从最旧的开始淘汰，气泡里用 [文件名] 占位。识别用的临时图片/音频不会保存。填 0 表示不保存。',
+    '用户上传的图片、模型回复与生成工具产出的图片会按会话保存在本地，每个会话超出上限时从最旧的开始淘汰，气泡里用 [文件名] 占位。识别用的临时图片不会保存。填 0 表示不保存。',
   'multimodal.saveLimitsImages': '每会话图片上限（张）',
-  'multimodal.saveLimitsAudio': '音频上限（条）',
 
   'task.statusRunning': '运行中',
   'task.statusCompleted': '已完成',
@@ -564,7 +559,6 @@ const en: Record<MessageKey, string> = {
   'sidepanel.autoRecognizeMediaTitle':
     'Choose which media the model may inspect proactively; unchecked types are read only when you explicitly ask',
   'sidepanel.mediaKindImage': 'Images',
-  'sidepanel.mediaKindAudio': 'Audio',
   'sidepanel.streaming': 'Streaming',
   'sidepanel.nonStreaming': 'Non-streaming',
   'sidepanel.stop': 'Stop',
@@ -665,7 +659,6 @@ const en: Record<MessageKey, string> = {
   'providerForm.capStreaming': 'Stream',
   'providerForm.capToolCalls': 'Tools',
   'providerForm.capVision': 'Vision',
-  'providerForm.capAudio': 'Audio',
   'providerForm.capImageGeneration': 'Image gen',
   'providerForm.capNone': 'Text only',
   'providerForm.modelNameLabel': 'Model name',
@@ -719,17 +712,13 @@ const en: Record<MessageKey, string> = {
   'multimodal.imageGenTitle': 'Image generation',
   'multimodal.imageGenHint':
     'Model used by the generate_image tool. If the main model can generate images natively, those are returned directly.',
-  'multimodal.audioTitle': 'Audio recognition',
-  'multimodal.audioHint':
-    'Model used for audio file recognition. Main models do not have native audio input; recognition always goes through the bridge.',
   'multimodal.selectedProvider': 'Selected: {name} · {model}',
   'multimodal.capabilityOff':
     'Warning: {name} · {model} does not have this capability enabled; calls will fail.',
   'multimodal.saveLimitsTitle': 'Saved media limits',
   'multimodal.saveLimitsHint':
-    'Images uploaded by you and images returned by the model or the generation tool are saved per session. When a session exceeds its limit, the oldest images are removed and replaced by a [filename] placeholder in the bubble. Temporary recognition media is never saved. Set 0 to disable saving.',
+    'Images you upload, plus images returned by the model or the generation tool, are saved per session. When a session exceeds its limit, the oldest images are removed and replaced by a [filename] placeholder in the bubble. Temporary recognition images are never saved. Set 0 to disable saving.',
   'multimodal.saveLimitsImages': 'Images per session',
-  'multimodal.saveLimitsAudio': 'Audio limit (count)',
 
   'task.statusRunning': 'Running',
   'task.statusCompleted': 'Completed',

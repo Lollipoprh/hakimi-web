@@ -142,7 +142,6 @@ describe('encryptInList / decryptInList', () => {
         supportsStreaming: true,
         supportsToolCalls: true,
         supportsVision: false,
-        supportsAudio: false,
         supportsImageGeneration: false,
         contextWindow: 8192,
       },

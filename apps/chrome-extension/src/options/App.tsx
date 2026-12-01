@@ -873,13 +873,10 @@ interface MultimodalPanelProps {
 }
 
 interface ModalSlot {
-  key: 'image' | 'audio' | 'imageGeneration'
+  key: 'image' | 'imageGeneration'
   title: string
   hint: string
-  capability:
-    | 'supportsVision'
-    | 'supportsAudio'
-    | 'supportsImageGeneration'
+  capability: 'supportsVision' | 'supportsImageGeneration'
 }
 
 /** 把「供应商 + 模型」编码成 <option value>；模型名里可能有任意字符，所以走 JSON */
@@ -923,7 +920,6 @@ function MultimodalPanel({ providers, refs, savedAt, onSave }: MultimodalPanelPr
   const slots: ModalSlot[] = [
     { key: 'image', title: t('multimodal.imageTitle'), hint: t('multimodal.imageHint'), capability: 'supportsVision' },
     { key: 'imageGeneration', title: t('multimodal.imageGenTitle'), hint: t('multimodal.imageGenHint'), capability: 'supportsImageGeneration' },
-    { key: 'audio', title: t('multimodal.audioTitle'), hint: t('multimodal.audioHint'), capability: 'supportsAudio' },
   ]
 
   // 只列出开启了对应能力的模型，按供应商分组（和输入区的模型选择器一致的两级结构）
@@ -944,7 +940,6 @@ function MultimodalPanel({ providers, refs, savedAt, onSave }: MultimodalPanelPr
     return {
       image: build('supportsVision'),
       imageGeneration: build('supportsImageGeneration'),
-      audio: build('supportsAudio'),
     }
   }, [providers, t])
 
@@ -1085,18 +1080,6 @@ function MultimodalPanel({ providers, refs, savedAt, onSave }: MultimodalPanelPr
                 value={String(mediaLimits.images)}
                 onChange={(event) =>
                   setMediaLimits((prev) => ({ ...prev, images: Number(event.target.value) || 0 }))
-                }
-                style={{ width: 120 }}
-              />
-            </Field>
-            <Field label={t('multimodal.saveLimitsAudio')}>
-              <Input
-                type="number"
-                min={0}
-                max={500}
-                value={String(mediaLimits.audio)}
-                onChange={(event) =>
-                  setMediaLimits((prev) => ({ ...prev, audio: Number(event.target.value) || 0 }))
                 }
                 style={{ width: 120 }}
               />

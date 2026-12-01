@@ -18,13 +18,7 @@ export interface ChatImageUrlPart {
   image_url: { url: string }
 }
 
-/** 音频输入分片：OpenAI 兼容协议只接受 base64 + 格式 */
-export interface ChatInputAudioPart {
-  type: 'input_audio'
-  input_audio: { data: string; format: 'wav' | 'mp3' }
-}
-
-export type ChatContentPart = ChatTextPart | ChatImageUrlPart | ChatInputAudioPart
+export type ChatContentPart = ChatTextPart | ChatImageUrlPart
 
 /** 模型在 Chat Completions 中返回的生成图片（仅 data URL 形式） */
 export interface GeneratedImage {
@@ -564,7 +558,7 @@ function extractResponseContent(choice: NormalizedChoice | null): {
           addResponseImage(url, generatedImages, remoteImages)
         }
       }
-      // 其他 part 类型（如 input_audio）忽略
+      // 其他未识别的 part 类型忽略
     }
 
     return { text, generatedImages, remoteImages, parts }

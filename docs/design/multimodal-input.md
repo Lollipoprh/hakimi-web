@@ -2,11 +2,11 @@
 
 | 项目 | 内容 |
 | --- | --- |
-| 状态 | 草案（2026-11-30）；2026-12-01 按代码回填实现状态：图片管线、区域截图、消息图片、图片生成三层路由已上线；文档内嵌媒体、模型可调用的整页截图、请求级图片字节 / 像素上限尚未实现（见下方「实现状态核对」） |
+| 状态 | 草案（2026-11-30）；2026-12-01 按代码回填实现状态：图片管线、区域截图、消息图片、图片生成三层路由已上线；**音频能力已于 2026-12-01 整体移除（暂不做）**，下文音频相关章节仅作为未来设计保留；文档内嵌媒体、模型可调用的整页截图、请求级图片字节 / 像素上限尚未实现（见下方「实现状态核对」） |
 | 目标版本 | v1.2（在 1.0.2 之后） |
-| 关系 | 本文负责**图片直连主模型**、图片管线、附件存储、页面截图与文档媒体、**图片生成三层路由**（主模型自然返回 → `generate_image` 工具降级 → 拒绝）；**文本主模型的媒体识别**（识别模型配置、能力路由、两个 `recognize_*` 工具、会话开关、图片保存；音频保存尚未落地）由 `docs/design/media-recognition-bridge.md` 细化，并修订本文 §9 / §11 的单模型假设 |
+| 关系 | 本文负责**图片直连主模型**、图片管线、附件存储、页面截图与文档媒体、**图片生成三层路由**（主模型自然返回 → `generate_image` 工具降级 → 拒绝）；**文本主模型的媒体识别**（识别模型配置、能力路由、`recognize_image` 工具、会话开关、图片保存）由 `docs/design/media-recognition-bridge.md` 细化，并修订本文 §9 / §11 的单模型假设 |
 | 影响范围 | 新增 `packages/office-parser` 媒体提取 API；`packages/llm-client` 消息内容分片 + 图片生成响应解析；`packages/agent-core` 工具图片注入与出网闸门 + `generate_image` 工具；Side Panel 图片管线、附件存储、页面截图、文件媒体工具、图片生成工具；设置页供应商能力开关（含 `supportsImageGeneration`）与多模态面板图片生成引用；i18n |
-| 不在本期 | PDF / PPT 解析、整页滚动拼接、自动（无确认）截图上传、服务端 OCR；音频的采集与识别见双模型方案（页面音频仍不支持）；**视频不做**（见 §1.2）；图片生成的专用端点 `/images/generations`、`response_format` 尺寸控制、inpainting/outpainting、批量生成、画廊（P4） |
+| 不在本期 | PDF / PPT 解析、整页滚动拼接、自动（无确认）截图上传、服务端 OCR；音频采集、识别、附件、播放与相关设置已整体移除（暂不做）；**视频不做**（见 §1.2）；图片生成的专用端点 `/images/generations`、`response_format` 尺寸控制、inpainting/outpainting、批量生成、画廊（P4） |
 
 ## 实现状态核对（2026-12-01）
 
@@ -15,6 +15,7 @@
 | 图片管线：15MiB 输入 / 2MiB 输出 / 1568px 长边 / 240px WebP 缩略图 | 已实现：`shared/image-pipeline.ts`、`shared/message-image.ts` |
 | 页面截图 | 已实现区域截图：`background/region-overlay.ts` + `captureVisibleTab`，由用户画框，裁剪后走同一管线；没有模型可调用的 `capture_page_screenshot` |
 | 消息图片：≤4 张、缩略图、会话上限、96MB 硬上限 | 已实现：`shared/session-images.ts`、`sidepanel/chat-images.ts` |
+| 音频（附件 / 播放 / 识别 / 能力开关 / 保存上限） | 2026-12-01 已整体移除，暂不做；相关代码、设置项与 `supportsAudio` 能力已删除 |
 | 图片生成三层路由 | 已实现：主模型 `supportsImageGeneration` 优先，否则按配置注册 `generate_image` |
 | 请求级 4 张 / 6MiB 字节上限、40MP 像素预检 | 未实现：请求预算只按张数，管线没有像素预检 |
 | SHA-256 编码缓存 LRU 8、`image-meta.ts`、`media-sniff.ts` | 未实现：管线内联在 `image-pipeline.ts`，没有编码缓存 |
@@ -23,16 +24,16 @@
 
 ## 0. 结论
 
-1. **图片直连只覆盖「主模型自己支持视觉」的情况**。Chat Completions 能稳定承载的是文本 + 图像；音频要先转写，视频没有统一的 content part 且抽帧只覆盖直链文件，本期不做（§1.2），硬做会把本期拖成另一个项目。文本主模型的媒体理解由独立的识别模型承担（见 `docs/design/media-recognition-bridge.md`），不在本文的直连路径里。
+1. **图片直连只覆盖「主模型自己支持视觉」的情况**。Chat Completions 能稳定承载的是文本 + 图像；音频能力已整体移除（暂不做）；视频没有统一的 content part 且抽帧只覆盖直链文件，本期不做（§1.2），硬做会把本期拖成另一个项目。文本主模型的媒体理解由独立的识别模型承担（见 `docs/design/media-recognition-bridge.md`），不在本文的直连路径里。
 2. **三个来源统一成一个模型**：用户附件、页面截图、文档内嵌媒体，最终都变成 `MessageImage`，走同一条校验、缩放、计量和出网确认链路。来源只影响「怎么拿到原图」，不影响协议。
 3. **协议层只做最小扩展**：`ChatMessage.content` 从 `string | null` 扩展为 `string | ChatContentPart[] | null`，文本消息保持原样。工具调用、流式解析、用量解析都不动。
 4. **工具返回的图片不能塞进 `role: "tool"` 消息**。OpenAI 兼容协议里 tool 消息的内容是文本；图片走「工具执行后注入一条 user 消息」的路径。这是本方案最关键的协议决策，见 §4.3。
 5. **页面视觉不是「每轮自动截图」**。DOM 文本（`get_page_snapshot`）更便宜、更准确、可校验；截图只在图表、Canvas、图片版式、视觉缺陷这些「文本表达不了」的场景使用。当前只实现了用户主动触发的区域截图，模型主动截图（`capture_page_screenshot`）尚未实现。
 6. **文档媒体在本地提取**：docx / xlsx 的 `word/media`、`xl/media` 由 `office-parser` 用现有 fflate + XML 解析读出，附带锚点（章节 / 工作表单元格）和上下文；不上传原文件，不依赖云端转换。该能力尚未实现（见实现状态核对）。
-7. **图片不长期留在上下文**：请求只带「当前轮 + 最近一条历史用户消息」的图片（合计最多 4 张），更早的用文字占位符；原图存 IndexedDB，受每会话数量与 96MB 硬上限约束，删会话即删图。这样既支持「刷新后回看」，又不让每轮 token 随历史线性增长。
+7. **图片不长期留在上下文**：请求只带「当前轮 + 最近一条历史用户消息」的图片（合计最多 4 张），更早的用文字占位符；原图存 IndexedDB，受每会话数量与 96MB 硬上限约束，删会话即删媒体。这样既支持「刷新后回看」，又不让每轮 token 随历史线性增长。
 8. **视觉能力是逐模型配置，不是模型名硬编码**：`ProviderModelConfig.supportsVision`，默认关闭；关闭时不展示图片入口、不注册视觉工具。协议差异与 400/413 错误映射成可行动文案。
 9. 预计 **15–22 人日**（含 P0 验证），分 P0–P4 五个阶段；P0 的第一件事是验证 `chrome.tabs.captureVisibleTab` 在现有权限组合下是否可用（§7.1）。
-10. **文本主模型另走识别桥**：主模型是纯文本、或主模型不支持音频时，由用户在输入区开启「媒体识别」（图片 / 音频），系统按能力注册 `recognize_image` / `recognize_audio` 两个工具，由主模型自己决定识别哪个媒体；**不做全量自动识别**。识别文本作为 tool result 返回主模型。设计见 `docs/design/media-recognition-bridge.md`；本文的图片管线、附件存储、截图裁剪和文档媒体在被识别桥复用。
+10. **文本主模型另走识别桥**：主模型是纯文本时，由用户在输入区开启「媒体识别」（图片），系统按能力注册 `recognize_image` 工具，由主模型自己决定识别哪个媒体；**不做全量自动识别**。识别文本作为 tool result 返回主模型。设计见 `docs/design/media-recognition-bridge.md`；本文的图片管线、附件存储、截图裁剪和文档媒体在被识别桥复用。
 
 ---
 
@@ -62,7 +63,7 @@
 
 | 非目标 | 原因 |
 | --- | --- |
-| 音频直连主模型 | Chat Completions 的 `input_audio` 只有部分网关支持且格式受限；本文不做。上传音频由双模型识别方案（`docs/design/media-recognition-bridge.md`）转成文字后交给主模型；页面音频仍不支持 |
+| 音频直连主模型（本文不展开） | 上传音频在主模型声明 `supportsAudio` 时会以 `input_audio` 直接发送，否则由双模型识别方案（`docs/design/media-recognition-bridge.md`）转写后交给主模型；页面音频仍不支持捕获 |
 | 视频 | 页面视频多为流媒体（m3u8 / 分片），后台下载不到完整文件；抽帧只覆盖直链 MP4/WebM，截图当前帧又受 `captureVisibleTab` 权限与「只能看一帧」限制。收益与复杂度不匹配，本期整体移除（含 `supportsVideo` 配置项与「视频识别」面板） |
 | 图片生成、图片编辑 | 与「识别」是两条产品线；当前客户端只解析文本响应 |
 | PDF 解析 | PDF 需要 pdf.js 渲染或对象流解析，体积、Worker、CSP、20s 工具超时都是独立问题；本期用「在 Chrome 里打开 PDF 后截取当前页面」作为临时路径 |
@@ -232,7 +233,7 @@ export function withImagePlaceholder(
 
 `ChatResult` 保持不变：助手回复只取文本，`content: string`。如果某个网关把助手回复也返回成分片数组，解析时只拼接 `type === 'text'` 的片段，忽略其他类型。
 
-> 双模型方案会为 `ChatContentPart` 追加 `ChatAudioPart`（`input_audio`），仅用于识别模型请求；本文的图片直连路径不使用音频分片。见 `docs/design/media-recognition-bridge.md` §9.1。
+> `ChatContentPart` 已包含 `ChatAudioPart`（`input_audio`）：识别桥用它请求音频模型，主模型声明 `supportsAudio` 时用户附加的音频也走同一分片直达主模型。见 `docs/design/media-recognition-bridge.md` §9.1。
 
 ### 4.2 序列化与兼容规则
 
@@ -441,7 +442,7 @@ export interface AttachmentRecord {
 - 原图按 id 懒加载（点开大图、重试、装配请求时才读）。
 - 缩略图 ≤24KB，消息记录不会失控；原图有配额与 LRU。
 
-> 双模型识别方案会为附件追加 `kind: 'image' | 'audio'`、`persisted`、`durationSec`；音频按保存上限持久化。图片仍按本文字段使用。见 `docs/design/media-recognition-bridge.md` §11。
+> 音频附件使用独立的 `MessageAudio`（`stored` / `missing`，带 `durationSec`），由 `session-audios.ts` 按每会话上限持久化与淘汰；图片字段保持不变。见 `docs/design/media-recognition-bridge.md` §11。
 
 ### 6.4 历史窗口（成本控制的核心）
 
@@ -871,7 +872,7 @@ const tools = [
 ```
 
 - 主模型有视觉时注册 `read_page_media`，把图片字节注入上下文；主模型纯文本时改注册 `recognize_image`（配置了支持视觉的识别模型才注册）。两条路径互斥。
-- 音频始终走识别桥：主模型没有原生音频输入协议，配置了支持音频的模型时注册 `recognize_audio`。
+- 页面音频走识别桥：主模型没有可捕获的页面音频来源，配置了支持音频的模型时注册 `recognize_audio`；用户附加的音频在主模型 `supportsAudio` 时直接发送，纯文本主模型则先转写，不依赖工具调用。
 - `list_page_media` 在 `browserTools` 内始终注册，是只读元数据工具。
 - 关闭视觉时用户附件入口禁用，并提示去设置开启；`list_bound_files` 的 `kind: 'image'` 标记保留为元数据。
 - 当前没有 `capture_page_screenshot`、`list_file_media`、`read_file_media`；页面截图是用户主动触发的区域截图，不是工具。
@@ -1063,20 +1064,20 @@ if (!db.objectStoreNames.contains(ATTACHMENT_STORE)) {
 
 不迁移旧数据：旧消息没有附件。
 
-该 store 同时存图片与音频的 Blob（音频由双模型方案写入）。
+该 store 同时存图片与音频的 Blob（音频由 `session-audios.ts` 写入）。
 
 ### 10.2 配额与清理
 
 | 范围 | 上限 | 超限行为 |
 | --- | --- | --- |
 | 单会话图片 | 设置项 `mediaSaveLimits.images`（默认 50 张，界面文案「每会话图片上限」）/ 硬上限 96MB | 删除最旧的图片 Blob 与缩略图，消息条目改写为 `missing`，气泡与模型上下文都显示 `[文件名.后缀]` |
-| 单会话音频 | 设置项 `maxAudioPerSession`（默认 10 段）/ 硬上限 120MB | 见双模型方案 §11；删除最旧的音频 Blob |
+| 单会话音频 | 设置项 `mediaSaveLimits.audio`（默认 10 段，界面文案「每会话音频上限」）/ 硬上限 96MB | 删除最旧的音频记录，消息条目改写为 `missing`，气泡与模型上下文都显示 `[文件名]` |
 | 全局图片总数 | 设置项 `maxImagesTotal`（默认 200 张） | 跨会话按 `createdAt` 删除最旧图片 Blob |
 | 全局音频总数 | 设置项 `maxAudioTotal`（默认 50 段） | 跨会话删除最旧音频 Blob |
 | 全局媒体 | 300MB | 按 `lastUsedAt` LRU 删除最旧的 Blob |
 | 浏览器配额 | `navigator.storage.estimate()` 使用率 >80% | 先清最旧媒体，仍不够则拒绝新写入并提示 |
 
-图片 / 音频数量上限在设置 → 通用 →「媒体保存」中配置；本期图片按**单会话上限**裁剪（用户上传与模型产出共用），全局图片总数上限暂不启用。设置变更后当前会话立即裁剪，其他会话在下次写入时裁剪。
+图片 / 音频数量上限在设置 → 多模态 →「已保存媒体上限」中配置；当前图片与音频都只按**单会话上限**裁剪（图片为用户上传与模型产出共用），全局总数上限暂不启用。设置变更后当前会话在下次写入时裁剪。
 
 清理时机：
 
@@ -1283,7 +1284,7 @@ export const MULTIMODAL_PROVIDERS_KEY = 'multimodalProviders'
 **图片输入侧（识别）：**
 
 - 主模型声明 `supportsVision === true` 时，用户显式附加的图片**直接发给主模型**（走本文的图片直连路径），不经过多模态面板选择的供应商。多模态面板选择的图片供应商用于**识别桥**——即主模型纯文本时需要识别的图片、页面图片/Canvas、文档媒体等。
-- 多模态面板的音频供应商**始终通过识别桥**调用，不管主模型是否支持视觉。主模型没有原生音频输入协议。
+- 多模态面板的音频供应商只在主模型不支持音频输入、或需要识别**页面音频**时使用；用户附加的音频在主模型 `supportsAudio` 时直接发送。页面音频捕获仍未实现。
 - 主模型如果同时支持 Tool Calls 和视觉能力，两条路径共存：用户显式图片走直连；页面媒体由主模型调用 `read_page_media` 下载后直看，或交给识别桥（`recognize_image`）。**当前没有模型可调用的整页截图工具**；截图由用户在输入区手动画框触发。
 
 **图片生成侧（三层路由，详见 §12）：**

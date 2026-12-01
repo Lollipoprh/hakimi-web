@@ -741,12 +741,11 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 
 // ---------------------------------------------------------------------------
 // 媒体字节抓取
-// 只允许 http(s)、按文件头校验类型、限制体积；返回 base64 供侧边栏媒体管线使用。
+// 只允许 http(s)、按文件头校验图片类型、限制体积；返回 data URL 供侧边栏图片管线使用。
 // 这里刻意不做「远程 URL 直接交给模型」——那会让模型服务端二次抓取，绕过本机权限。
 // ---------------------------------------------------------------------------
 
 const IMAGE_MAX_BYTES = 6 * 1024 * 1024
-const AUDIO_MAX_BYTES = 20 * 1024 * 1024
 
 const IMAGE_MIME_BY_MAGIC: Array<{ mime: string; test: (bytes: Uint8Array) => boolean }> = [
   { mime: 'image/jpeg', test: (b) => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff },
@@ -770,23 +769,6 @@ function sniffImageMime(bytes: Uint8Array): string | null {
   return null
 }
 
-/** 音频按文件头判定；返回 null 表示不受支持 */
-function sniffAudioMime(bytes: Uint8Array): string | null {
-  if (bytes.length < 12) return null
-  const ascii = (start: number, end: number) =>
-    String.fromCharCode(...bytes.subarray(start, end))
-
-  if (ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WAVE') return 'audio/wav'
-  if (ascii(0, 4) === 'OggS') return 'audio/ogg'
-  if (ascii(0, 4) === 'fLaC') return 'audio/flac'
-  // MP3：ID3 标签或帧同步字
-  if (ascii(0, 3) === 'ID3') return 'audio/mpeg'
-  if (bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0) return 'audio/mpeg'
-  // MP4/M4A：ftyp 盒子
-  if (ascii(4, 8) === 'ftyp') return 'audio/mp4'
-  return null
-}
-
 function bytesToBase64(bytes: Uint8Array): string {
   let binary = ''
   const chunk = 0x8000
@@ -799,8 +781,6 @@ function bytesToBase64(bytes: Uint8Array): string {
 interface FetchedMedia {
   /** data URL，图片管线直接可用 */
   dataUrl: string
-  /** 纯 base64（无前缀），音频解码时避免再截字符串 */
-  base64: string
   mimeType: string
   byteLength: number
   url: string
@@ -812,8 +792,7 @@ async function fetchMediaBytes(
   const rawUrl = typeof payload.url === 'string' ? payload.url.trim() : ''
   if (!rawUrl) return fail('invalid_args', '缺少 url')
 
-  const accept = payload.accept === 'audio' ? 'audio' : 'image'
-  const maxAllowed = accept === 'audio' ? AUDIO_MAX_BYTES : IMAGE_MAX_BYTES
+  const maxAllowed = IMAGE_MAX_BYTES
 
   let parsed: URL
   try {
@@ -864,13 +843,11 @@ async function fetchMediaBytes(
 
   const bytes = new Uint8Array(buffer)
   // 以文件头为准，不信任响应的 Content-Type 与页面给的扩展名
-  const sniffed = accept === 'audio' ? sniffAudioMime(bytes) : sniffImageMime(bytes)
+  const sniffed = sniffImageMime(bytes)
   if (!sniffed) {
     return fail(
       'invalid_args',
-      accept === 'audio'
-        ? '该地址不是受支持的音频格式（支持 WAV / MP3 / M4A / OGG / FLAC）'
-        : '该地址不是受支持的图片格式（支持 JPEG / PNG / GIF / WebP）；SVG 与视频请改用其他方式',
+      '该地址不是受支持的图片格式（支持 JPEG / PNG / GIF / WebP）；SVG 与视频请改用其他方式',
     )
   }
 
@@ -879,7 +856,6 @@ async function fetchMediaBytes(
     ok: true,
     data: {
       dataUrl: `data:${sniffed};base64,${base64}`,
-      base64,
       mimeType: sniffed,
       byteLength: bytes.byteLength,
       url: parsed.toString(),

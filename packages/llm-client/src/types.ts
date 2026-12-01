@@ -6,7 +6,6 @@ export type ModelCapabilityKey =
   | 'supportsStreaming'
   | 'supportsToolCalls'
   | 'supportsVision'
-  | 'supportsAudio'
   | 'supportsImageGeneration'
 
 /**
@@ -22,8 +21,6 @@ export interface ProviderModelConfig {
   supportsToolCalls: boolean
   /** 是否接受图片输入（Vision，图片理解） */
   supportsVision: boolean
-  /** 是否接受音频输入 */
-  supportsAudio: boolean
   /** 是否在 Chat Completions 中返回图片（图片生成）。
    *  与 supportsVision 正交：可以只有"生成"没有"看图"（纯生图模型），反之亦然。 */
   supportsImageGeneration: boolean
@@ -68,7 +65,6 @@ export function createModelConfig(
     supportsStreaming: true,
     supportsToolCalls: true,
     supportsVision: false,
-    supportsAudio: false,
     supportsImageGeneration: false,
     contextWindow: DEFAULT_CONTEXT_WINDOW,
     ...overrides,
@@ -125,7 +121,6 @@ function readModelOverrides(entry: unknown): Partial<Omit<ProviderModelConfig, '
     'supportsStreaming',
     'supportsToolCalls',
     'supportsVision',
-    'supportsAudio',
     'supportsImageGeneration',
   ]
   for (const key of capabilityKeys) {

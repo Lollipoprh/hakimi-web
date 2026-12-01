@@ -1,6 +1,6 @@
-// 已保存媒体（生成图片 / 音频）的持久化层。
-// 只保存「用户希望留下」的媒体：模型生成的图片、工具产出的可复用结果。
-// 识别用的临时图片/音频由 Agent Loop 在请求结束后释放，不进入这里。
+// 已保存图片的持久化层。
+// 只保存「用户希望留下」的图片：用户上传的图片、模型生成的图片。
+// 页面上的识别用临时媒体（截图）不进入这里。
 
 import type { ImageSource } from './message-image'
 import {
@@ -11,7 +11,7 @@ import {
   txDone,
 } from './local-db'
 
-export type SavedMediaKind = 'image' | 'audio'
+export type SavedMediaKind = 'image'
 
 export interface SavedMediaRecord {
   id: string
@@ -37,15 +37,13 @@ export interface SavedMediaRecord {
 }
 
 export interface MediaSaveLimits {
-  /** 最多保留多少张图片 */
+  /** 每会话最多保留多少张图片 */
   images: number
-  /** 最多保留多少条音频 */
-  audio: number
 }
 
 export const MEDIA_LIMITS_KEY = 'mediaSaveLimits'
 
-export const DEFAULT_MEDIA_LIMITS: MediaSaveLimits = { images: 50, audio: 10 }
+export const DEFAULT_MEDIA_LIMITS: MediaSaveLimits = { images: 50 }
 
 export async function loadMediaLimits(): Promise<MediaSaveLimits> {
   const stored = await chrome.storage.local.get(MEDIA_LIMITS_KEY)
@@ -54,7 +52,6 @@ export async function loadMediaLimits(): Promise<MediaSaveLimits> {
   const record = raw as Record<string, unknown>
   return {
     images: normalizeLimit(record.images, DEFAULT_MEDIA_LIMITS.images),
-    audio: normalizeLimit(record.audio, DEFAULT_MEDIA_LIMITS.audio),
   }
 }
 
@@ -62,7 +59,6 @@ export async function saveMediaLimits(limits: MediaSaveLimits): Promise<void> {
   await chrome.storage.local.set({
     [MEDIA_LIMITS_KEY]: {
       images: normalizeLimit(limits.images, DEFAULT_MEDIA_LIMITS.images),
-      audio: normalizeLimit(limits.audio, DEFAULT_MEDIA_LIMITS.audio),
     },
   })
 }
@@ -80,9 +76,9 @@ function createMediaId(): string {
 }
 
 /**
- * 保存一批媒体，返回写入后的完整记录（含生成的 id）。
- * 图片的数量/字节上限由会话层处理（需要同步回写消息占位符）；
- * 音频仍按全局上限淘汰最旧记录。
+ * 保存一批图片，返回写入后的完整记录（含生成的 id）。
+ * 数量/字节上限由会话层处理（session-images），
+ * 因为淘汰后需要同步把消息里的引用改成占位。
  */
 export async function saveMediaRecords(
   items: Array<Omit<SavedMediaRecord, 'id' | 'createdAt' | 'lastUsedAt'>>,

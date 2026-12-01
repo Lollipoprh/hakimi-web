@@ -255,10 +255,6 @@ function describeElement(element: Element): ElementSummary {
     if (poster) summary.poster = poster.slice(0, 500)
     if (element.videoWidth) summary.width = element.videoWidth
     if (element.videoHeight) summary.height = element.videoHeight
-  } else if (element instanceof HTMLAudioElement) {
-    const src = element.getAttribute('src')?.trim()
-    if (src) summary.src = src.slice(0, 500)
-    if (element.currentSrc) summary.currentSrc = element.currentSrc.slice(0, 500)
   }
 
   const disabled =
@@ -390,7 +386,7 @@ function findElements(args: Record<string, unknown>): FindElementsResult {
 // 媒体枚举
 // ---------------------------------------------------------------------------
 
-const MEDIA_SELECTOR = 'img, video, canvas, audio'
+const MEDIA_SELECTOR = 'img, video, canvas'
 
 function isInViewport(element: Element): boolean {
   const rect = element.getBoundingClientRect()
@@ -439,15 +435,6 @@ function describeMedia(element: Element): PageMediaItem | null {
     }
   }
 
-  if (element instanceof HTMLAudioElement) {
-    // 音频没有视觉占位，不按视口判定可见性
-    return {
-      ...base,
-      kind: 'audio',
-      visible: true,
-    }
-  }
-
   return null
 }
 
@@ -463,9 +450,7 @@ function listPageMedia(args: Record<string, unknown>): ListPageMediaResult {
         ? 'video'
         : kind === 'canvas'
           ? 'canvas'
-          : kind === 'audio'
-            ? 'audio'
-            : 'img'
+          : 'img'
 
   const items: PageMediaItem[] = []
   let total = 0
@@ -1093,7 +1078,6 @@ const DANGEROUS_INSERT_TAGS = new Set([
   'textarea',
   'option',
   'video',
-  'audio',
   'source',
   'track',
   'canvas',

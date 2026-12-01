@@ -215,7 +215,6 @@ describe('多模态引用', () => {
     const refs = await loadMultimodalProviderRefs()
 
     expect(refs.image).toEqual({ providerId: 'p1', model: 'vision-model' })
-    expect(refs.audio ?? null).toBeNull()
   })
 
   it('新结构的供应商 + 模型原样读回', async () => {
@@ -247,15 +246,17 @@ describe('多模态引用', () => {
       providers: [multimodalProvider],
       multimodalProviders: { image: { providerId: 'p1', model: 'plain-model' } },
     })
-    const { loadMultimodalProviderRefs, loadProviders, resolveMultimodalTarget } = await import(
-      './storage'
-    )
+    const {
+      loadMultimodalProviderRefs,
+      loadProviders,
+      resolveImageRecognitionTarget,
+    } = await import('./storage')
 
     const [providers, refs] = await Promise.all([
       loadProviders(),
       loadMultimodalProviderRefs(),
     ])
-    const target = resolveMultimodalTarget('image', refs, providers)
+    const target = resolveImageRecognitionTarget(refs, providers)
 
     expect(target?.provider.id).toBe('p1')
     expect(target?.model.id).toBe('plain-model')
@@ -270,14 +271,14 @@ describe('多模态引用', () => {
           ...multimodalProvider,
           id: 'other',
           name: '另一个',
-          models: [{ id: 'x', supportsAudio: true }],
+          models: [{ id: 'x', supportsImageGeneration: true }],
           defaultModel: 'x',
         },
       ],
       defaultProviderId: 'p1',
       multimodalProviders: {
         image: { providerId: 'p1', model: 'vision-model' },
-        audio: { providerId: 'other', model: 'x' },
+        imageGeneration: { providerId: 'other', model: 'x' },
       },
     })
     const { deleteProvider } = await import('./storage')
@@ -286,7 +287,7 @@ describe('多模态引用', () => {
 
     expect(store.multimodalProviders).toMatchObject({
       image: null,
-      audio: { providerId: 'other', model: 'x' },
+      imageGeneration: { providerId: 'other', model: 'x' },
     })
   })
 })
