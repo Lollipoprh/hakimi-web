@@ -8,6 +8,46 @@ and version numbers follow [Semantic Versioning](https://semver.org/).
 本文件记录 Web Chat Helper 的所有重要变更。格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.0.3] - 2026-12-01
+
+### Added / 新增
+
+- **Multiple models per provider** — a provider can hold several models, each with its own
+  capabilities (streaming, tool calls, image input, image generation) and context window.
+  **同一供应商多模型** —— 一个供应商可配置多个模型，并分别为每个模型设置可用能力（流式输出、工具调用、图片输入、图片生成）与上下文窗口。
+- **Multimodal models** — image recognition and generation work in the main conversation, or through
+  a separate multimodal model when the main conversation uses a text model. An “auto-recognize media”
+  toggle lets the model choose which key page images to read.
+  **多模态模型** —— 主对话模型可直接识别或生成图片；主对话使用文本模型时，也可通过单独的「多模态模型」完成。
+  新增「自动识别媒体」开关，由模型自行挑选页面中的关键图片读取。
+- **Screenshot capture** — capture the visible part of the page and add it to the conversation as an image.
+  **截图** —— 可截取当前页面可见区域，作为图片加入会话。
+- **Page context menu** — send text selected on a page to the current conversation draft without sending it.
+  **网页右键菜单** —— 可将页面中选中的文字发送到当前会话草稿，不会自动发送。
+- **Message recall** — recall a sent message and remove it together with the assistant reply and run it triggered.
+  **消息撤回** —— 可撤回已发送的消息，并连同它触发的助手回答与运行记录一并移除。
+- **Version log** — the settings page lists the user-facing changes of every release.
+  **版本日志** —— 设置页可查看每个版本面向用户的更新内容。
+
+### Changed / 变更
+
+- Chat bubbles render and persist images directly; generate-image accepts reference images from the conversation.
+  对话气泡可直接显示并保存图片；图片生成支持引用会话中的图片。
+- Task history no longer always auto-expands in the wide layout; auto-expand can be turned off.
+  任务记录在宽布局下不再总是自动展开，可在记录区关闭自动展开。
+
+### Removed / 移除
+
+- Audio input, playback and speech recognition support were removed.
+  移除音频输入、播放与语音识别支持。
+
+### Fixed / 修复
+
+- Tool run status now displays correctly in assistant replies.
+  修复运行记录在助手回复中的状态显示。
+- `generate_image` parses non-standard image responses returned by some providers.
+  修复 `generate_image` 对部分供应商非标准图片响应的解析。
+
 ## [1.0.2] - 2026-11-29
 
 ### Added / 新增
@@ -489,7 +529,8 @@ model continues decision or gives the final answer.
   may still change. Check future release notes before upgrading.
   首个版本，供应商配置结构、跨上下文消息协议与工具参数仍可能调整，升级前请留意后续变更说明。
 
-[Unreleased]: https://github.com/Lollipoprh/web-chat-helper/compare/v1.0.2...HEAD
+[Unreleased]: https://github.com/Lollipoprh/web-chat-helper/compare/v1.0.3...HEAD
+[1.0.3]: https://github.com/Lollipoprh/web-chat-helper/releases/tag/v1.0.3
 [1.0.2]: https://github.com/Lollipoprh/web-chat-helper/releases/tag/v1.0.2
 [1.0.1]: https://github.com/Lollipoprh/web-chat-helper/releases/tag/v1.0.1
 [1.0.0]: https://github.com/Lollipoprh/web-chat-helper/releases/tag/v1.0.0
