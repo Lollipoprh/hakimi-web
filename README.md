@@ -9,10 +9,10 @@ The extension is a pure Manifest V3 Chrome extension — no backend, no local se
 ## Features
 
 - **Side Panel chat UI** — task input, streaming output, stop button, multiple persisted sessions (new / switch / delete) with task history.
-- **Provider settings page** — add / edit / delete / select providers (Base URL, API Key, Model, streaming and tool-call switches) plus a connection test.
+- **Provider settings page** — add / edit / delete / select providers (Base URL, API Key, a per-model table with streaming / tool-call / vision / audio / image-generation capabilities) plus a connection test.
 - **LLM client** — OpenAI-compatible Chat Completions, non-streaming and SSE streaming, multi-turn context, timeouts and cancellation.
 - **Agent loop** — tool-call parsing, argument validation, bounded rounds (50 by default), duplicate-call detection, execution logs.
-- **Browser tools** — 14 tools: page reading, element lookup, click, fill, scroll, wait, verify, navigation, select, plus tab management (list / new / switch / close).
+- **Browser tools** — 20 tools: page reading, element lookup, click, fill, scroll, wait, verify, navigation, select, media discovery, declarative DOM edits (text / attribute / style / remove / insert), plus tab management (list / new / switch / close).
 - **Safety** — full-site HTTPS access at load (`host_permissions`), on-demand access for local HTTP, user confirmation for side-effecting actions, cancellation, interrupted-task marking.
 
 Out of scope: Playwright/CDP automation, a standalone backend, MCP, multi-agent orchestration, long-term memory and full visual automation.
@@ -21,7 +21,7 @@ Out of scope: Playwright/CDP automation, a standalone backend, MCP, multi-agent 
 
 - Node.js >= 18 (developed against v24)
 - pnpm 12
-- Chrome 114+ (Side Panel API)
+- Chrome 116+ (Side Panel API; introduced in 114, stable from 116)
 
 ## Install
 
@@ -40,7 +40,7 @@ If `pnpm install` fails with `ERR_PNPM_IGNORED_BUILDS`, make sure `allowBuilds` 
 ```bash
 pnpm dev        # Vite dev server with CRXJS hot reload
 pnpm typecheck  # tsc --noEmit across all workspace packages
-pnpm test       # Vitest unit tests for llm-client and agent-core
+pnpm test       # Vitest unit tests for the workspace packages and the extension
 pnpm build      # production build of the extension into apps/chrome-extension/dist
 ```
 
@@ -68,10 +68,12 @@ web-chat-helper/
 └── packages/
     ├── llm-client/               # OpenAI-compatible client (streaming, tool calls)
     ├── agent-core/               # Agent loop, tool registry, limits, logging
-    └── browser-tools/            # Browser automation tools
+    ├── browser-tools/            # Browser automation tools
+    ├── office-parser/            # Pure docx / xlsx / xls / doc parsing
+    └── office-writer/            # Pure docx / xlsx creation and in-place editing
 ```
 
-Currently `packages/*` expose TypeScript sources as their entry points, so Vite bundles them directly. `llm-client` already implements provider types, endpoint normalization and the connection test; the rest are still typed shells.
+Currently `packages/*` expose TypeScript sources as their entry points, so Vite bundles them directly. All five packages are fully implemented: `llm-client` handles providers, endpoint normalization and the connection test; `agent-core` runs the loop, validation, limits and logging; `browser-tools` implements the in-page tools; `office-parser` / `office-writer` cover Office reading and writing without a backend.
 
 ## Runtime architecture
 

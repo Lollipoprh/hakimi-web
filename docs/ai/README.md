@@ -13,7 +13,8 @@ Once you have a path and line number, read only that section of the source file.
 
 ## Line budget
 
-Keep `AGENTS.md` at 130 lines or fewer, `features.md` at 150 lines or fewer, each codemap file at 200 lines or fewer, and all codemap files at 900 lines or fewer.
+Keep `AGENTS.md` at 130 lines or fewer, `features.md` at 200 lines or fewer, each codemap file at 350 lines or fewer, and all codemap files at 1200 lines or fewer.
+These are review targets: `map:check` verifies that the codemap matches the sources, not its size.
 A cold start should need roughly 400 lines across `AGENTS.md`, `features.md`, and two relevant source sections.
 
 ## Handwritten and generated files

@@ -2,7 +2,7 @@
 
 | 项目 | 内容 |
 | --- | --- |
-| 状态 | 已冻结（2026-11-29），进入 P0 验证 |
+| 状态 | 已冻结（2026-11-29）；P0 验证与四种格式的解析实现已完成（2026-12-01 回填），P3 的 FilePreview Office 分支 / 文案仍待做 |
 | 目标版本 | v1.1（在 1.0.1 之后） |
 | 影响范围 | 新增 `packages/office-parser`；Side Panel 工具层、文件预览、系统提示词、i18n |
 | 不在本期 | PPT / PDF、Office 文件写回（另见 `docs/design/office-document-editing.md`）、服务端转换、模型无 Tool Calls 时的降级注入 |

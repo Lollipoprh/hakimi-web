@@ -2,22 +2,35 @@
 
 | 项目 | 内容 |
 | --- | --- |
-| 状态 | 草案（2026-11-30），待评审与 P0 验证；双模型识别增量见 `docs/design/media-recognition-bridge.md`；图片生成三层路由见本文 §12 |
+| 状态 | 草案（2026-11-30）；2026-12-01 按代码回填实现状态：图片管线、区域截图、消息图片、图片生成三层路由已上线；文档内嵌媒体、模型可调用的整页截图、请求级图片字节 / 像素上限尚未实现（见下方「实现状态核对」） |
 | 目标版本 | v1.2（在 1.0.2 之后） |
-| 关系 | 本文负责**图片直连主模型**、图片管线、附件存储、页面截图与文档媒体、**图片生成三层路由**（主模型自然返回 → `generate_image` 工具降级 → 拒绝）；**文本主模型的媒体识别**（识别模型配置、能力路由、三个 `recognize_*` 工具、会话开关、图片 / 音频保存）由 `docs/design/media-recognition-bridge.md` 细化，并修订本文 §9 / §11 的单模型假设 |
+| 关系 | 本文负责**图片直连主模型**、图片管线、附件存储、页面截图与文档媒体、**图片生成三层路由**（主模型自然返回 → `generate_image` 工具降级 → 拒绝）；**文本主模型的媒体识别**（识别模型配置、能力路由、两个 `recognize_*` 工具、会话开关、图片保存；音频保存尚未落地）由 `docs/design/media-recognition-bridge.md` 细化，并修订本文 §9 / §11 的单模型假设 |
 | 影响范围 | 新增 `packages/office-parser` 媒体提取 API；`packages/llm-client` 消息内容分片 + 图片生成响应解析；`packages/agent-core` 工具图片注入与出网闸门 + `generate_image` 工具；Side Panel 图片管线、附件存储、页面截图、文件媒体工具、图片生成工具；设置页供应商能力开关（含 `supportsImageGeneration`）与多模态面板图片生成引用；i18n |
 | 不在本期 | PDF / PPT 解析、整页滚动拼接、自动（无确认）截图上传、服务端 OCR；音频的采集与识别见双模型方案（页面音频仍不支持）；**视频不做**（见 §1.2）；图片生成的专用端点 `/images/generations`、`response_format` 尺寸控制、inpainting/outpainting、批量生成、画廊（P4） |
+
+## 实现状态核对（2026-12-01）
+
+| 设计项 | 代码现状 |
+| --- | --- |
+| 图片管线：15MiB 输入 / 2MiB 输出 / 1568px 长边 / 240px WebP 缩略图 | 已实现：`shared/image-pipeline.ts`、`shared/message-image.ts` |
+| 页面截图 | 已实现区域截图：`background/region-overlay.ts` + `captureVisibleTab`，由用户画框，裁剪后走同一管线；没有模型可调用的 `capture_page_screenshot` |
+| 消息图片：≤4 张、缩略图、会话上限、96MB 硬上限 | 已实现：`shared/session-images.ts`、`sidepanel/chat-images.ts` |
+| 图片生成三层路由 | 已实现：主模型 `supportsImageGeneration` 优先，否则按配置注册 `generate_image` |
+| 请求级 4 张 / 6MiB 字节上限、40MP 像素预检 | 未实现：请求预算只按张数，管线没有像素预检 |
+| SHA-256 编码缓存 LRU 8、`image-meta.ts`、`media-sniff.ts` | 未实现：管线内联在 `image-pipeline.ts`，没有编码缓存 |
+| 文档内嵌媒体、`list_file_media` / `read_file_media` | 未实现：`office-parser` 目前对内嵌图片只输出 `images-omitted` 警告 |
+| 能力开关位置 | 已迁到 per-model `ProviderModelConfig.supportsVision`（`packages/llm-client/src/types.ts`），不在 `ProviderConfig` 上 |
 
 ## 0. 结论
 
 1. **图片直连只覆盖「主模型自己支持视觉」的情况**。Chat Completions 能稳定承载的是文本 + 图像；音频要先转写，视频没有统一的 content part 且抽帧只覆盖直链文件，本期不做（§1.2），硬做会把本期拖成另一个项目。文本主模型的媒体理解由独立的识别模型承担（见 `docs/design/media-recognition-bridge.md`），不在本文的直连路径里。
-2. **三个来源统一成一个模型**：用户附件、页面截图、文档内嵌媒体，最终都变成 `ImageAttachment`，走同一条校验、缩放、计量和出网确认链路。来源只影响「怎么拿到原图」，不影响协议。
+2. **三个来源统一成一个模型**：用户附件、页面截图、文档内嵌媒体，最终都变成 `MessageImage`，走同一条校验、缩放、计量和出网确认链路。来源只影响「怎么拿到原图」，不影响协议。
 3. **协议层只做最小扩展**：`ChatMessage.content` 从 `string | null` 扩展为 `string | ChatContentPart[] | null`，文本消息保持原样。工具调用、流式解析、用量解析都不动。
 4. **工具返回的图片不能塞进 `role: "tool"` 消息**。OpenAI 兼容协议里 tool 消息的内容是文本；图片走「工具执行后注入一条 user 消息」的路径。这是本方案最关键的协议决策，见 §4.3。
-5. **页面视觉不是「每轮自动截图」**。DOM 文本（`get_page_snapshot`）更便宜、更准确、可校验；截图只在图表、Canvas、图片版式、视觉缺陷这些「文本表达不了」的场景使用。模型主动截图必须逐次经过用户确认，因为这是数据出网。
-6. **文档媒体在本地提取**：docx / xlsx 的 `word/media`、`xl/media` 由 `office-parser` 用现有 fflate + XML 解析读出，附带锚点（章节 / 工作表单元格）和上下文；不上传原文件，不依赖云端转换。
-7. **图片不长期留在上下文**：请求只带「当前轮 + 最近一条历史用户消息」的图片（合计最多 4 张），更早的用文字占位符；原图存 IndexedDB，受「每会话数量 / 全局总数 + 硬字节上限」约束，删会话即删图。这样既支持「刷新后回看」，又不让每轮 token 随历史线性增长。
-8. **视觉能力是供应商配置，不是模型名硬编码**：`ProviderConfig.supportsVision`，默认关闭；关闭时不展示图片入口、不注册视觉工具。协议差异与 400/413 错误映射成可行动文案。
+5. **页面视觉不是「每轮自动截图」**。DOM 文本（`get_page_snapshot`）更便宜、更准确、可校验；截图只在图表、Canvas、图片版式、视觉缺陷这些「文本表达不了」的场景使用。当前只实现了用户主动触发的区域截图，模型主动截图（`capture_page_screenshot`）尚未实现。
+6. **文档媒体在本地提取**：docx / xlsx 的 `word/media`、`xl/media` 由 `office-parser` 用现有 fflate + XML 解析读出，附带锚点（章节 / 工作表单元格）和上下文；不上传原文件，不依赖云端转换。该能力尚未实现（见实现状态核对）。
+7. **图片不长期留在上下文**：请求只带「当前轮 + 最近一条历史用户消息」的图片（合计最多 4 张），更早的用文字占位符；原图存 IndexedDB，受每会话数量与 96MB 硬上限约束，删会话即删图。这样既支持「刷新后回看」，又不让每轮 token 随历史线性增长。
+8. **视觉能力是逐模型配置，不是模型名硬编码**：`ProviderModelConfig.supportsVision`，默认关闭；关闭时不展示图片入口、不注册视觉工具。协议差异与 400/413 错误映射成可行动文案。
 9. 预计 **15–22 人日**（含 P0 验证），分 P0–P4 五个阶段；P0 的第一件事是验证 `chrome.tabs.captureVisibleTab` 在现有权限组合下是否可用（§7.1）。
 10. **文本主模型另走识别桥**：主模型是纯文本、或主模型不支持音频时，由用户在输入区开启「媒体识别」（图片 / 音频），系统按能力注册 `recognize_image` / `recognize_audio` 两个工具，由主模型自己决定识别哪个媒体；**不做全量自动识别**。识别文本作为 tool result 返回主模型。设计见 `docs/design/media-recognition-bridge.md`；本文的图片管线、附件存储、截图裁剪和文档媒体在被识别桥复用。
 
@@ -169,7 +182,7 @@
 | 历史图片 | 当前轮 + 最近一条历史，合计 ≤4 | 成本可控，又保留追问能力 | 更早的图片追问会失忆，需重新附加 |
 | 附件持久化 | IndexedDB Blob + 缩略图 | `chrome.storage.local` 只有 10MB；Blob 比 base64 省 1/3 | 需要 DB 升级、配额与清理 |
 | 文档媒体 | 本地按需提取，不随绑定自动解析 | 大文档绑定时解析会卡主线程；多数文件用不到图 | 模型需要先 `list_file_media` |
-| 能力开关 | `supportsVision` 用户配置，默认关 | 不硬编码模型名；失败可预期 | 首次使用要用户勾选 |
+| 能力开关 | 逐模型 `supportsVision` 用户配置，默认关 | 不硬编码模型名；失败可预期 | 首次使用要用户勾选 |
 
 ---
 
@@ -315,23 +328,24 @@ Blob
 | 来源 | 目标长边 | 理由 |
 | --- | --- | --- |
 | 用户上传图片 | 1568 | 多数视觉模型的有效细节区间；再大只增加上传时间 |
-| 页面截图 | 2048 | 截图里的文字需要像素密度；2048 是 OpenAI 高细节模式的处理上限，再大也会被它缩回去 |
+| 页面截图 | 1568（实现值） | 当前区域截图走统一管线；原设计为 2048，更高像素密度尚未落地 |
 | 文档内嵌媒体 | 1568 | 照片、图表为主；扫描件文字通常清晰度足够 |
 
 ### 5.3 体积与数量上限
 
-| 常量 | 值 | 说明 |
+| 常量（代码） | 值 | 说明 |
 | --- | --- | --- |
-| `MAX_IMAGE_INPUT_BYTES` | 15 MiB | 原始文件 |
-| `MAX_IMAGE_PIXELS` | 40 MP | 解码前拦截 |
-| `UPLOAD_MAX_EDGE` / `DOCUMENT_MAX_EDGE` | 1568 px | 照片、图表、文档图 |
-| `SCREENSHOT_MAX_EDGE` | 2048 px | 截图文字需要更高像素密度 |
-| `MAX_IMAGE_OUTPUT_BYTES` | 2 MiB | 归一化后 |
-| `MAX_IMAGES_PER_MESSAGE` | 4 | 单条用户消息 |
-| `MAX_IMAGES_PER_REQUEST` | 4 | 当前轮 + 最近历史合计 |
-| `MAX_IMAGE_BYTES_PER_REQUEST` | 6 MiB | 超过则从最旧的图开始降级为占位符 |
+| `MAX_SOURCE_BYTES` | 15 MiB | 原始文件 |
+| `MAX_STORED_BYTES` | 2 MiB | 归一化后 |
+| `MAX_STORED_EDGE` | 1568 px | 上传 / 截图 / 文档图统一长边 |
+| `THUMB_EDGE` / `THUMB_QUALITY` | 240 px / 0.7 | 缩略图 |
+| `MAX_IMAGES_PER_MESSAGE` | 4 | 单条用户消息，也是每轮请求的张数预算 |
+
+原设计中的 `MAX_IMAGE_PIXELS`（40MP 解码前拦截）、`MAX_IMAGES_PER_REQUEST`、`MAX_IMAGE_BYTES_PER_REQUEST`（6MiB）尚未实现：请求预算只按 `MAX_IMAGES_PER_MESSAGE` 扣减（`sidepanel/chat-images.ts`）。
 
 ### 5.4 哈希、缓存与重试
+
+> 实现状态：SHA-256 编码缓存尚未实现；同一图片重复附加会重新解码。
 
 - 原始字节算 SHA-256，作为编码缓存 key（LRU 8 条）：重新生成、编辑重发、同一文件重复附加时不重复解码。
 - 缓存只存归一化后的 `Blob`、宽高、缩略图；不缓存 data URL（避免多份 2.7MB 字符串常驻）。
@@ -339,9 +353,9 @@ Blob
 
 ### 5.5 模块与测试
 
-- `apps/chrome-extension/src/shared/image-meta.ts`：纯函数，魔数、尺寸、MIME 判断，直接单测。
-- `apps/chrome-extension/src/shared/image-pipeline.ts`：解码/缩放/重编码，依赖注入 `decode` 与 `createCanvas` 两个适配器，Node 环境下用假实现测流程与上限分支。
-- `packages/office-parser/src/media-sniff.ts` 也做一份轻量头解析（文档媒体索引需要在不把字节交给浏览器前就知道尺寸）。两份实现不互相 import：`office-parser` 必须保持纯函数，不能依赖扩展层；共用同一组测试向量（PNG/JPEG/GIF/WebP/BMP 各一份），避免两边逻辑漂移。
+- `apps/chrome-extension/src/shared/message-image.ts`：`MessageImage`、`MAX_IMAGES_PER_MESSAGE`、MIME 与文件名判断。
+- `apps/chrome-extension/src/shared/image-pipeline.ts`：解码、缩放、重编码、缩略图与区域截图裁剪；当前没有独立的 `image-meta.ts`。
+- 原设计的 `packages/office-parser/src/media-sniff.ts` 未建立（文档媒体尚未实现）。
 - 手工验证：iPhone 竖拍照片（EXIF 方向）、透明 PNG、2 万像素长图、HEIC、SVG、动图。
 
 ---
@@ -600,6 +614,8 @@ P4 再做，因为要动 `packages/browser-tools` 的 action 类型、`src/share
 | `.pptx` | 不支持 | 解析器当前直接拒绝 |
 | 独立图片文件（`.png/.jpg/.webp`） | 支持 | 走同一工具，`list_file_media` 返回一条 `self` 记录 |
 
+> 实现状态：本章尚未实现。`office-parser` 目前对内嵌图片只输出 `images-omitted` 警告，`list_file_media` / `read_file_media` 不存在。
+
 ### 8.2 数据模型与 API
 
 在 `packages/office-parser` 内新增纯函数（不 import `chrome` / DOM）：
@@ -839,23 +855,26 @@ SheetJS 不负责图片；这部分直接读 ZIP + XML，复用 `fflate` 与 `fa
 ### 9.1 工具注册与能力门控
 
 ```ts
-const visionEnabled = provider.supportsVision === true
+const mainHasVision = modelConfig.supportsVision === true
+const mainHasAudio = modelConfig.supportsAudio === true
 
 const tools = [
-  ...browserTools,
+  ...browserTools,        // 包含始终注册的 list_page_media
   ...fileTools,
   ...officeTools,
   ...officeWriteTools,
-  ...(visionEnabled ? createFileMediaTools(sessionId) : []),
-  ...(visionEnabled ? createVisionTools({ getTabId: () => boundTabId }) : []),
+  ...(mainHasVision ? [createReadPageMediaTool()] : []),
+  ...(!mainHasVision && imageBridge?.model.supportsVision ? [createRecognizeImageTool(imageBridge)] : []),
+  ...(!mainHasAudio && audioBridge?.model.supportsAudio ? [createRecognizeAudioTool(audioBridge)] : []),
+  ...(imageGenerationReady ? [createGenerateImageTool(imageGenTarget)] : []),
 ]
 ```
 
-- 关闭视觉时**不注册** `capture_page_screenshot` / `list_file_media` / `read_file_media`，系统提示词也不提视觉能力。这样模型不会调用一个必然失败的工具。
-- 用户附件入口在关闭视觉时禁用，并提示去设置开启。
-- `list_bound_files` 的 `kind: 'image'` 标记可以保留（只是元数据），但描述里注明「需要开启图片输入后才能读取」。
-
-> 以上是**主模型自身支持视觉**时的注册方式。主模型是纯文本、或需要音频时，不注册 `capture_page_screenshot` / `read_file_media`，改注册 `recognize_image` / `recognize_audio` 两个工具走识别桥；见 `docs/design/media-recognition-bridge.md` §10.1。
+- 主模型有视觉时注册 `read_page_media`，把图片字节注入上下文；主模型纯文本时改注册 `recognize_image`（配置了支持视觉的识别模型才注册）。两条路径互斥。
+- 音频始终走识别桥：主模型没有原生音频输入协议，配置了支持音频的模型时注册 `recognize_audio`。
+- `list_page_media` 在 `browserTools` 内始终注册，是只读元数据工具。
+- 关闭视觉时用户附件入口禁用，并提示去设置开启；`list_bound_files` 的 `kind: 'image'` 标记保留为元数据。
+- 当前没有 `capture_page_screenshot`、`list_file_media`、`read_file_media`；页面截图是用户主动触发的区域截图，不是工具。
 
 ### 9.2 `ToolResult.images` 合约
 
@@ -1265,7 +1284,7 @@ export const MULTIMODAL_PROVIDERS_KEY = 'multimodalProviders'
 
 - 主模型声明 `supportsVision === true` 时，用户显式附加的图片**直接发给主模型**（走本文的图片直连路径），不经过多模态面板选择的供应商。多模态面板选择的图片供应商用于**识别桥**——即主模型纯文本时需要识别的图片、页面图片/Canvas、文档媒体等。
 - 多模态面板的音频供应商**始终通过识别桥**调用，不管主模型是否支持视觉。主模型没有原生音频输入协议。
-- 主模型如果同时支持 Tool Calls 和视觉能力，两条路径共存：用户显式图片走直连；页面/文档媒体可以由主模型选择截图直看（`capture_page_screenshot`）或走识别桥（`recognize_image`）。
+- 主模型如果同时支持 Tool Calls 和视觉能力，两条路径共存：用户显式图片走直连；页面媒体由主模型调用 `read_page_media` 下载后直看，或交给识别桥（`recognize_image`）。**当前没有模型可调用的整页截图工具**；截图由用户在输入区手动画框触发。
 
 **图片生成侧（三层路由，详见 §12）：**
 

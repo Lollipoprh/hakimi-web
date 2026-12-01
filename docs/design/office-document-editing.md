@@ -2,7 +2,7 @@
 
 | 项目 | 内容 |
 | --- | --- |
-| 状态 | 提案，待评审（2026-11-29 修订：补全撤销工具、下载冲突策略、共享写权限与 denied/prompt 分流、宏格式口径、默认保存方式） |
+| 状态 | 已实现并随 1.0.2 发布（2026-12-01 回填）；原文为 2026-11-29 提案：补全撤销工具、下载冲突策略、共享写权限与 denied/prompt 分流、宏格式口径、默认保存方式 |
 | 目标版本 | v1.2（解析能力之后） |
 | 影响范围 | 新增 `packages/office-writer`；`agent-core` 确认字段；Side Panel 写工具、下载、确认与撤销；i18n |
 | 前置 | `packages/office-parser` 已实现并接入读工具（`read_office_outline` / `read_office_content`） |
@@ -15,7 +15,7 @@
 3. **两种写路径**：
    - **新建**：Markdown → docx、二维表 → xlsx，写到下载目录；
    - **原地编辑**：对已绑定文件做 OOXML 外科手术，只改 `word/document.xml` 或目标 sheet XML，其余 zip 条目按字节原样复制。图表、图片、透视表、宏、签名文件不会被重写。
-4. **四个写操作工具**：`create_docx`、`create_xlsx`、`edit_docx`、`edit_xlsx`（P4 再加 `undo_document_edit`）。编辑类工具覆盖用户的原文件时，确认条提供两个选择：**覆盖原文件** 或 **另存为新文件（下载）**，由用户当场决定；覆盖必须每次确认，不受“全局自动执行”开关影响。
+4. **五个写操作工具**：`create_docx`、`create_xlsx`、`edit_docx`、`edit_xlsx`、`undo_document_edit`（P4 已落地）。编辑类工具覆盖用户的原文件时，确认条提供两个选择：**覆盖原文件** 或 **另存为新文件（下载）**，由用户当场决定；覆盖必须每次确认，不受“全局自动执行”开关影响。
 5. **安全网**：写前校验文件未被外部修改；选择覆盖时把原始字节留在内存里做**一步撤销**；选择另存时原文件完全不动；写失败时 `createWritable` 不会留下半截文件；关闭侧边栏即失去撤销（文档内容不二次落盘）。
 6. **能力边界（内容优先）**：保证文字、列表、表格、单元格值/公式正确；不新增样式、图片、图表。编辑时原文件的格式与对象保持不动，但新增段落使用默认样式。
 7. 预计 **8–11 人日**（见 §16）。
@@ -58,7 +58,7 @@
 | `apps/chrome-extension/src/sidepanel/file-tools.ts` | `write_file` 只写纯文本，已用 `handle.createWritable()`；但 `bindFile` 的 `showOpenFilePicker` 只授予读权限，这条授权链是断的（见 §10.6）。`download_file` 走 `chrome.downloads` + data URL；`resolveDownloadName` 只补 `.md`；`startDownload` 与 `onDeterminingFilename` 都硬编码 `conflictAction: 'overwrite'` |
 | `apps/chrome-extension/src/sidepanel/office-cache.ts` | 解析缓存 key 为 `sessionId::name::size::lastModified`，文件一变自动换 key；没有显式清理入口 |
 | `apps/chrome-extension/src/sidepanel/App.tsx` | 工具在 `provider.supportsToolCalls` 时注册；确认条显示工具名 + 原始参数 JSON；`skipConfirm` 会跳过所有确认 |
-| `apps/chrome-extension/src/sidepanel/components/FilePreview.tsx` | 仍是纯文本预览，Office 结构/内容分支（解析方案 P3）未实现，写方案的撤销按钮依赖它 |
+| `apps/chrome-extension/src/sidepanel/components/FilePreview.tsx` | 仍是纯文本预览；撤销按钮已落地，Office 结构/内容分支（解析方案 P3）未实现 |
 | `apps/chrome-extension/src/shared/i18n.ts` | 尚无 `file.kind*`、`file.warning.*` 与 Office 预览用的 `file.previewOutline` / `file.previewContent` / `file.previewSheet`；通用的 `file.previewTitle` / `file.previewBinary` 等已存在 |
 | `packages/agent-core` | `AgentTool` 有 `requiresConfirmation`；`ConfirmationRequest` 无摘要字段，无法针对文件覆盖做差异化确认 |
 
