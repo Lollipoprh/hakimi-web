@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { DEFAULT_AGENT_LIMITS, type AgentLimits } from 'agent-core'
 import {
   createProviderId,
+  findModelConfig,
   maskApiKey,
   parseEndpoint,
   type ProviderConfig,
@@ -19,6 +20,7 @@ import {
   saveProvider,
   setDefaultProvider,
   type AGENT_LIMITS_KEY,
+  type MultimodalModelRef,
   type MultimodalProviderRefs,
 } from '../shared/storage'
 import {
@@ -56,6 +58,7 @@ import {
   fontWeight,
   space,
   type IconName,
+  type SelectGroup,
 } from '../ui'
 
 type MenuKey = 'providers' | 'multimodal' | 'limits' | 'logs' | 'general'
@@ -519,6 +522,7 @@ function ProvidersPanel(props: ProvidersPanelProps) {
               {props.providers.map((provider) => {
                 const endpoint = parseEndpoint(provider.baseUrl)
                 const isDefault = provider.id === props.defaultId
+                const defaultModelConfig = findModelConfig(provider.models, provider.defaultModel)
                 return (
                   <li
                     key={provider.id}
@@ -550,10 +554,22 @@ function ProvidersPanel(props: ProvidersPanelProps) {
                         style={{ fontSize: fontSize.sm, color: color.textMuted, marginTop: space.xs }}
                       >
                         {t('options.providerMeta', {
-                          model: provider.model,
+                          model: provider.defaultModel || '—',
+                          count: provider.models.length,
                           key: maskApiKey(provider.apiKey),
                         })}
                       </div>
+                      {provider.models.length === 0 && (
+                        <div
+                          style={{
+                            fontSize: fontSize.sm,
+                            color: color.danger,
+                            marginTop: space.xs,
+                          }}
+                        >
+                          {t('options.providerNoModels')}
+                        </div>
+                      )}
                       <div
                         style={{
                           fontSize: fontSize.sm,
@@ -567,11 +583,11 @@ function ProvidersPanel(props: ProvidersPanelProps) {
                       <div
                         style={{ fontSize: fontSize.xs, color: color.textFaint, marginTop: space.xs }}
                       >
-                        {provider.supportsStreaming
+                        {defaultModelConfig?.supportsStreaming
                           ? t('options.streaming')
                           : t('options.nonStreaming')}{' '}
                         ·{' '}
-                        {provider.supportsToolCalls
+                        {defaultModelConfig?.supportsToolCalls
                           ? t('options.toolCallsSupported')
                           : t('options.toolCallsUnsupported')}
                       </div>
@@ -866,6 +882,29 @@ interface ModalSlot {
     | 'supportsImageGeneration'
 }
 
+/** 把「供应商 + 模型」编码成 <option value>；模型名里可能有任意字符，所以走 JSON */
+function encodeModelRef(ref: MultimodalModelRef): string {
+  return JSON.stringify({ providerId: ref.providerId, model: ref.model })
+}
+
+function decodeModelRef(value: string): MultimodalModelRef | null {
+  if (!value) return null
+  try {
+    const parsed = JSON.parse(value) as { providerId?: unknown; model?: unknown }
+    if (
+      typeof parsed.providerId === 'string' &&
+      parsed.providerId &&
+      typeof parsed.model === 'string' &&
+      parsed.model
+    ) {
+      return { providerId: parsed.providerId, model: parsed.model }
+    }
+  } catch {
+    // 非法 value 当作未配置
+  }
+  return null
+}
+
 function MultimodalPanel({ providers, refs, savedAt, onSave }: MultimodalPanelProps) {
   const { t } = useI18n()
   const [draft, setDraft] = useState<MultimodalProviderRefs>(refs)
@@ -887,14 +926,27 @@ function MultimodalPanel({ providers, refs, savedAt, onSave }: MultimodalPanelPr
     { key: 'audio', title: t('multimodal.audioTitle'), hint: t('multimodal.audioHint'), capability: 'supportsAudio' },
   ]
 
-  // 空选项的"未配置"选项 + 所有已保存供应商
-  const providerOptions = useMemo(
-    () => [
-      { value: '', label: t('multimodal.notConfigured') },
-      ...providers.map((p) => ({ value: p.id, label: `${p.name} — ${p.model}` })),
-    ],
-    [providers, t],
-  )
+  // 只列出开启了对应能力的模型，按供应商分组（和输入区的模型选择器一致的两级结构）
+  const slotGroups = useMemo(() => {
+    const build = (capability: ModalSlot['capability']): SelectGroup[] =>
+      providers
+        .map((provider) => ({
+          label: provider.name.trim() || t('multimodal.unnamedProvider'),
+          options: provider.models
+            .filter((model) => model[capability] && model.id)
+            .map((model) => ({
+              value: encodeModelRef({ providerId: provider.id, model: model.id }),
+              label: model.id,
+            })),
+        }))
+        .filter((group) => group.options.length > 0)
+
+    return {
+      image: build('supportsVision'),
+      imageGeneration: build('supportsImageGeneration'),
+      audio: build('supportsAudio'),
+    }
+  }, [providers, t])
 
   async function handleSave() {
     setSaving(true)
@@ -942,9 +994,24 @@ function MultimodalPanel({ providers, refs, savedAt, onSave }: MultimodalPanelPr
 
         <div style={{ marginTop: space.lg, display: 'flex', flexDirection: 'column', gap: space.xl }}>
           {slots.map((slot) => {
-            const selectedId = draft[slot.key] ?? ''
-            const selected = providers.find((p) => p.id === selectedId)
-            const capabilityOn = selected ? selected[slot.capability] === true : false
+            const ref = draft[slot.key] ?? null
+            const groups = slotGroups[slot.key]
+            const provider = ref ? providers.find((p) => p.id === ref.providerId) : undefined
+            const model = ref && provider ? findModelConfig(provider.models, ref.model) : undefined
+            const capabilityOn = model?.[slot.capability] === true
+            const refValue = ref ? encodeModelRef(ref) : ''
+            // 已保存的模型若被移出可选列表（能力被关掉或模型被删），仍要显示出来并给出警告
+            const orphanValue =
+              ref && !groups.some((group) => group.options.some((item) => item.value === refValue))
+            const options = orphanValue
+              ? [
+                  { value: '', label: t('multimodal.notConfigured') },
+                  {
+                    value: refValue,
+                    label: `${provider?.name.trim() || t('multimodal.unnamedProvider')} · ${ref?.model ?? ''}`,
+                  },
+                ]
+              : [{ value: '', label: t('multimodal.notConfigured') }]
 
             return (
               <div
@@ -958,16 +1025,27 @@ function MultimodalPanel({ providers, refs, savedAt, onSave }: MultimodalPanelPr
               >
                 <Field label={slot.title} hint={slot.hint}>
                   <Select
-                    value={selectedId}
-                    style={{ maxWidth: 400 }}
-                    options={providerOptions}
+                    value={refValue}
+                    style={{ maxWidth: 420 }}
+                    options={options}
+                    groups={groups}
                     onChange={(event) => {
-                      const next = event.target.value || null
+                      const next = decodeModelRef(event.target.value)
                       setDraft((prev) => ({ ...prev, [slot.key]: next }))
                     }}
                   />
                 </Field>
-                {selected && (
+                {groups.length === 0 && (
+                  <div style={{ marginTop: space.sm, fontSize: fontSize.sm, color: color.textMuted }}>
+                    {t('multimodal.noCapableModels')}
+                  </div>
+                )}
+                {orphanValue && (
+                  <div style={{ marginTop: space.sm, fontSize: fontSize.sm, color: color.warning }}>
+                    {t('multimodal.staleSelection')}
+                  </div>
+                )}
+                {provider && model && (
                   <div
                     style={{
                       marginTop: space.sm,
@@ -976,8 +1054,14 @@ function MultimodalPanel({ providers, refs, savedAt, onSave }: MultimodalPanelPr
                     }}
                   >
                     {capabilityOn
-                      ? t('multimodal.selectedProvider', { name: selected.name, model: selected.model, url: selected.baseUrl })
-                      : t('multimodal.capabilityOff', { name: selected.name })}
+                      ? t('multimodal.selectedProvider', {
+                          name: provider.name,
+                          model: model.id,
+                        })
+                      : t('multimodal.capabilityOff', {
+                          name: provider.name,
+                          model: model.id,
+                        })}
                   </div>
                 )}
               </div>

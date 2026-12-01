@@ -4,9 +4,9 @@ import {
   type ChatContentPart,
   type ChatMessage,
   type ChatRequest,
-  type ProviderConfig,
 } from 'llm-client'
 import type { AgentTool, ToolResult } from 'agent-core'
+import type { MultimodalTarget } from '../../shared/storage'
 
 interface GenerateImageArgs {
   prompt: string
@@ -14,13 +14,14 @@ interface GenerateImageArgs {
 }
 
 /**
- * 根据已配置的生成供应商创建 generate_image 工具。
+ * 根据已配置的生成目标创建 generate_image 工具。
  * 仅当主模型不支持自然返回图片（supportsImageGeneration !== true）且
- * 多模态面板已配置 imageGeneration 供应商时才注册（见 sidepanel/App.tsx 工具注册条件）。
+ * 多模态面板已配置 imageGeneration 模型时才注册（见 sidepanel/App.tsx 工具注册条件）。
  */
-export function createGenerateImageTool(genProvider: ProviderConfig): AgentTool {
+export function createGenerateImageTool(target: MultimodalTarget): AgentTool {
+  const { provider, model } = target
   // baseUrl 可能是根地址、带版本地址或完整 /chat/completions 地址，统一走 parseEndpoint
-  const parsed = parseEndpoint(genProvider.baseUrl)
+  const parsed = parseEndpoint(provider.baseUrl)
 
   return {
     name: 'generate_image',
@@ -66,6 +67,21 @@ export function createGenerateImageTool(genProvider: ProviderConfig): AgentTool 
             message: `图片生成供应商的 Base URL 无效：${parsed.error}`,
           }
         }
+        if (!model.supportsImageGeneration) {
+          return {
+            ok: false,
+            code: 'invalid_args',
+            message:
+              '所选图片生成模型未开启「图片生成」。请在设置 → 供应商 → 模型列表里勾选，或改选其他模型。',
+          }
+        }
+        if (!model.id) {
+          return {
+            ok: false,
+            code: 'invalid_args',
+            message: '所选图片生成模型缺少模型名。请在设置 → 供应商 → 模型列表中补全。',
+          }
+        }
 
         // 构造请求消息：先放 reference_images（如果有），再放 prompt 文本
         const content: ChatContentPart[] = []
@@ -82,8 +98,8 @@ export function createGenerateImageTool(genProvider: ProviderConfig): AgentTool 
 
         const request: ChatRequest = {
           chatCompletionsUrl: parsed.endpoint.chatCompletionsUrl,
-          apiKey: genProvider.apiKey,
-          model: genProvider.model,
+          apiKey: provider.apiKey,
+          model: model.id,
           messages: [{ role: 'user', content }],
           signal: context.signal,
           timeoutMs: 120_000,
@@ -125,11 +141,11 @@ export function createGenerateImageTool(genProvider: ProviderConfig): AgentTool 
 
         return {
           ok: true,
-          message: `已生成 ${dataUrls.length} 张图片，来自 ${genProvider.name}。`,
+          message: `已生成 ${dataUrls.length} 张图片，来自 ${provider.name} · ${model.id}。`,
           data: {
             count: dataUrls.length,
-            providerName: genProvider.name,
-            modelName: genProvider.model,
+            providerName: provider.name,
+            modelName: model.id,
             providerNote: textParts.join('').trim(),
             // 交给 Agent Loop 注入为 user 消息；不进工具文本，避免 base64 撑爆上下文
             imageParts: dataUrls,

@@ -136,9 +136,18 @@ describe('encryptInList / decryptInList', () => {
     name: 'test',
     baseUrl: 'https://example.com',
     apiKey,
-    model: 'gpt-4',
-    supportsStreaming: true,
-    supportsToolCalls: true,
+    models: [
+      {
+        id: 'gpt-4',
+        supportsStreaming: true,
+        supportsToolCalls: true,
+        supportsVision: false,
+        supportsAudio: false,
+        supportsImageGeneration: false,
+        contextWindow: 8192,
+      },
+    ],
+    defaultModel: 'gpt-4',
     createdAt: Date.now(),
     updatedAt: Date.now(),
   })

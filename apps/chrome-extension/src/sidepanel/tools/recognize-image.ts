@@ -2,11 +2,11 @@ import {
   createChatCompletion,
   parseEndpoint,
   type ChatContentPart,
-  type ProviderConfig,
 } from 'llm-client'
 import type { AgentTool, ToolResult } from 'agent-core'
 import type { BrowserToolResponse } from 'browser-tools'
 import { MESSAGE_TYPES } from '../../shared/index'
+import type { MultimodalTarget } from '../../shared/storage'
 
 interface FetchMediaData {
   dataUrl: string
@@ -27,8 +27,9 @@ const MAX_RECOGNITION_CHARS = 4000
  * 注册条件见 sidepanel/App.tsx：主模型不具备视觉能力，且多模态面板配置了
  * 支持图片输入的供应商。识别结果属于临时证据，不落库。
  */
-export function createRecognizeImageTool(recognitionProvider: ProviderConfig): AgentTool {
-  const parsed = parseEndpoint(recognitionProvider.baseUrl)
+export function createRecognizeImageTool(target: MultimodalTarget): AgentTool {
+  const { provider, model } = target
+  const parsed = parseEndpoint(provider.baseUrl)
 
   return {
     name: 'recognize_image',
@@ -68,12 +69,19 @@ export function createRecognizeImageTool(recognitionProvider: ProviderConfig): A
           message: `图片识别供应商的 Base URL 无效：${parsed.error}`,
         }
       }
-      if (recognitionProvider.supportsVision !== true) {
+      if (!model.supportsVision) {
         return {
           ok: false,
           code: 'invalid_args',
           message:
-            '所选图片识别供应商未勾选「支持图片输入」。请在设置 → 供应商中开启，或改选一个视觉模型。',
+            '所选图片识别模型未开启「图片输入」。请在设置 → 供应商 → 模型列表里勾选，或改选一个视觉模型。',
+        }
+      }
+      if (!model.id) {
+        return {
+          ok: false,
+          code: 'invalid_args',
+          message: '所选图片识别模型缺少模型名。请在设置 → 供应商 → 模型列表中补全。',
         }
       }
 
@@ -109,8 +117,8 @@ export function createRecognizeImageTool(recognitionProvider: ProviderConfig): A
       try {
         const result = await createChatCompletion({
           chatCompletionsUrl: parsed.endpoint.chatCompletionsUrl,
-          apiKey: recognitionProvider.apiKey,
-          model: recognitionProvider.model,
+          apiKey: provider.apiKey,
+          model: model.id,
           messages: [{ role: 'user', content }],
           signal: context.signal,
           timeoutMs: 110_000,
@@ -132,11 +140,11 @@ export function createRecognizeImageTool(recognitionProvider: ProviderConfig): A
 
         return {
           ok: true,
-          message: `已用 ${recognitionProvider.name} 识别图片（${Math.round(fetched.data.byteLength / 1024)} KB）`,
+          message: `已用 ${provider.name} · ${model.id} 识别图片（${Math.round(fetched.data.byteLength / 1024)} KB）`,
           data: {
             text: clipped,
-            providerName: recognitionProvider.name,
-            modelName: recognitionProvider.model,
+            providerName: provider.name,
+            modelName: model.id,
             sourceUrl: url,
             // 识别结果是临时证据，不设置 mediaMode: 'persist'，也不会注入图片
           },

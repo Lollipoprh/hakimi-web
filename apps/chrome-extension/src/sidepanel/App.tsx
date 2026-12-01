@@ -12,10 +12,13 @@ import {
   DEFAULT_CONTEXT_WINDOW,
   LLMError,
   createChatCompletion,
+  findModelConfig,
   parseEndpoint,
+  providerCapability,
   streamChatCompletion,
   type ChatMessage as LlmChatMessage,
   type ProviderConfig,
+  type ProviderModelConfig,
   type TokenUsage,
 } from 'llm-client'
 import {
@@ -100,8 +103,10 @@ import {
   loadMultimodalProviderRefs,
   loadProviders,
   loadSkipConfirm,
-  resolveImageGenerationProvider,
-  resolveMultimodalProvider,
+  resolveImageGenerationTarget,
+  resolveInitialModel,
+  resolveMultimodalTarget,
+  saveLastModel,
   saveMediaRecognitionKinds,
   saveSkipConfirm,
   setDefaultProvider,
@@ -113,7 +118,7 @@ import { ArtifactList } from './components/ArtifactList'
 import { CommandPalette, type PaletteAction } from './components/CommandPalette'
 import { FilePreview } from './components/FilePreview'
 import { MessageBubble, type MessageStatus } from './components/MessageBubble'
-import { ModelPicker } from './components/ModelPicker'
+import { ModelPicker, type ModelSelection } from './components/ModelPicker'
 import { RunBlock } from './components/RunBlock'
 import { SessionMenu } from './components/SessionMenu'
 import { UsageMeter } from './components/UsageMeter'
@@ -311,6 +316,8 @@ export default function App() {
     tRef.current = t
   }, [t])
   const [provider, setProvider] = useState<ProviderConfig | null>(null)
+  // 当前使用的模型名：来自该供应商上次的选择，回落到它的 defaultModel
+  const [activeModel, setActiveModel] = useState('')
   // 已配置的供应商列表，供底部输入区切换模型
   const [providers, setProviders] = useState<ProviderConfig[]>([])
   const [loading, setLoading] = useState(true)
@@ -438,6 +445,7 @@ export default function App() {
     ])
     setProvider(defaultProvider)
     setProviders(allProviders)
+    setActiveModel(defaultProvider ? await resolveInitialModel(defaultProvider) : '')
     setLoading(false)
   }, [])
 
@@ -1423,6 +1431,13 @@ export default function App() {
 
     if (generating || !provider) return
 
+    // 能力挂在模型上：本轮全部按当前选中的模型判断
+    const modelConfig = findModelConfig(provider.models, activeModel)
+    if (!modelConfig) {
+      setBanner(t('sidepanel.noProvider'))
+      return
+    }
+
     const endpoint = parseEndpoint(provider.baseUrl)
     if (!endpoint.ok) {
       setBanner(endpoint.error)
@@ -1569,20 +1584,19 @@ export default function App() {
     } catch {
       console.warn('[multimodal] 读取多模态引用失败，媒体工具不可用')
     }
-    const mainHasVision = provider.supportsVision === true
-    const imageBridgeProvider = multimodalRefs
-      ? resolveMultimodalProvider('image', multimodalRefs, providers)
+    const mainHasVision = modelConfig.supportsVision
+    const imageBridge = multimodalRefs
+      ? resolveMultimodalTarget('image', multimodalRefs, providers)
       : null
-    const audioBridgeProvider = multimodalRefs
-      ? resolveMultimodalProvider('audio', multimodalRefs, providers)
+    const audioBridge = multimodalRefs
+      ? resolveMultimodalTarget('audio', multimodalRefs, providers)
       : null
     // 工具是否可用只看能力与配置；勾选只影响系统提示里的「是否可主动读取」
-    const imageReadable =
-      mainHasVision || imageBridgeProvider?.supportsVision === true
+    const imageReadable = mainHasVision || imageBridge?.model.supportsVision === true
     const audioReadable =
-      provider.supportsAudio !== true && audioBridgeProvider?.supportsAudio === true
+      !modelConfig.supportsAudio && audioBridge?.model.supportsAudio === true
     // 没有 Tool Calls 的模型不会拿到任何工具，也就不注入工具指引
-    const mediaInstruction = provider.supportsToolCalls
+    const mediaInstruction = modelConfig.supportsToolCalls
       ? buildMediaInstruction(mediaRecognitionKinds, {
           image: imageReadable,
           audio: audioReadable,
@@ -1690,7 +1704,7 @@ export default function App() {
     }
 
     try {
-      if (provider.supportsToolCalls) {
+      if (modelConfig.supportsToolCalls) {
         // 浏览器工具经 Service Worker 转发到 Content Script；
         // 标签页管理工具改变绑定后，transport 会回调更新 boundTabId
         const transport = createBrowserTransport(boundTabId, (tabId) => {
@@ -1716,31 +1730,23 @@ export default function App() {
 
         if (multimodalRefs) {
           // providers 是从 storage 读取的完整列表（useState 里已加载）
-          const genProvider = resolveImageGenerationProvider(multimodalRefs, providers)
-          const mainGeneratesNatively = provider.supportsImageGeneration === true
+          const genTarget = resolveImageGenerationTarget(multimodalRefs, providers)
+          const mainGeneratesNatively = modelConfig.supportsImageGeneration
           generateImageReady =
             !mainGeneratesNatively &&
-            genProvider !== null &&
-            genProvider.supportsImageGeneration === true
-          if (generateImageReady && genProvider) {
-            generateImageTool = createGenerateImageTool(genProvider)
+            genTarget !== null &&
+            genTarget.model.supportsImageGeneration
+          if (generateImageReady && genTarget) {
+            generateImageTool = createGenerateImageTool(genTarget)
           }
 
-          if (
-            !mainHasVision &&
-            imageBridgeProvider &&
-            imageBridgeProvider.supportsVision === true
-          ) {
-            recognizeImageTool = createRecognizeImageTool(imageBridgeProvider)
+          if (!mainHasVision && imageBridge && imageBridge.model.supportsVision) {
+            recognizeImageTool = createRecognizeImageTool(imageBridge)
           }
 
           // 音频永远走识别桥：主模型没有原生音频输入协议
-          if (
-            provider.supportsAudio !== true &&
-            audioBridgeProvider &&
-            audioBridgeProvider.supportsAudio === true
-          ) {
-            recognizeAudioTool = createRecognizeAudioTool(audioBridgeProvider)
+          if (!modelConfig.supportsAudio && audioBridge && audioBridge.model.supportsAudio) {
+            recognizeAudioTool = createRecognizeAudioTool(audioBridge)
           }
         }
 
@@ -1776,10 +1782,10 @@ export default function App() {
           chat: {
             chatCompletionsUrl: endpoint.endpoint.chatCompletionsUrl,
             apiKey: provider.apiKey,
-            model: provider.model,
-            supportsStreaming: provider.supportsStreaming,
+            model: activeModel,
+            supportsStreaming: modelConfig.supportsStreaming,
             supportsToolCalls: true,
-            supportsVision: provider.supportsVision === true,
+            supportsVision: modelConfig.supportsVision,
           },
           tools: registry,
           messages: requestMessages,
@@ -1864,7 +1870,7 @@ export default function App() {
         taskStopReason = result.stopReason
 
         // 非流式时没有增量回调，直接用最终文本回填
-        if (!provider.supportsStreaming && result.finalText) {
+        if (!modelConfig.supportsStreaming && result.finalText) {
           assistantContent = result.finalText
           setMessages((prev) =>
             prev.map((message) =>
@@ -1892,19 +1898,19 @@ export default function App() {
         const request = {
           chatCompletionsUrl: endpoint.endpoint.chatCompletionsUrl,
           apiKey: provider.apiKey,
-          model: provider.model,
+          model: activeModel,
           messages: requestMessages,
           signal: controller.signal,
         }
 
-        const result = provider.supportsStreaming
+        const result = modelConfig.supportsStreaming
           ? await streamChatCompletion(request, appendDelta)
           : await createChatCompletion(request)
         runUsage = result.usage ?? null
         runLastPromptTokens = result.usage?.promptTokens
 
         // 非流式时没有增量回调，直接用最终文本回填
-        if (!provider.supportsStreaming) {
+        if (!modelConfig.supportsStreaming) {
           assistantContent = result.content
           setMessages((prev) =>
             prev.map((message) =>
@@ -2216,7 +2222,7 @@ export default function App() {
       setBanner(t('sidepanel.noProvider'))
       return
     }
-    if (!provider.supportsToolCalls) {
+    if (!providerCapability(provider, 'supportsToolCalls')) {
       handledTranslateIdsRef.current.add(queuedTranslate.id)
       queuedTranslateRef.current = null
       setQueuedTranslate(null)
@@ -2228,22 +2234,37 @@ export default function App() {
     void startQueuedTranslate(queuedTranslate)
   }, [queuedTranslate, historyLoaded, loading, generating, provider, t])
 
-  // 切换供应商：只改默认项，storage 监听器会刷新当前 provider
-  function handleProviderChange(id: string) {
-    if (!id || id === provider?.id) return
-    void setDefaultProvider(id).catch((error: unknown) => {
-      console.warn('[sidepanel] 切换供应商失败', error)
-    })
+  // 切换模型：记住该供应商上次的选择并切成默认供应商，storage 监听器会刷新当前 provider
+  function handleModelSelect(selection: ModelSelection) {
+    const target = providers.find((item) => item.id === selection.providerId)
+    if (!target || !findModelConfig(target.models, selection.model)) return
+    setActiveModel(selection.model)
+    void (async () => {
+      try {
+        // 先写「上次选用」，再切默认供应商：监听器刷新时读到的就是新模型
+        await saveLastModel(selection.providerId, selection.model)
+        if (selection.providerId !== provider?.id) {
+          await setDefaultProvider(selection.providerId)
+        }
+      } catch (error) {
+        console.warn('[sidepanel] 切换模型失败', error)
+      }
+    })()
   }
 
   const canSend =
     Boolean(provider) &&
+    Boolean(activeModel) &&
     Boolean(activeSessionId) &&
     (input.trim().length > 0 || draftImages.length > 0) &&
     !generating
 
   // —— 顶部 HUD / 底部上下文条所需的派生值
   const activeSession = sessions.find((session) => session.sessionId === activeSessionId) ?? null
+  // 当前模型的配置：能力开关与上下文窗口都从这里读
+  const activeModelConfig: ProviderModelConfig | undefined = provider
+    ? findModelConfig(provider.models, activeModel)
+    : undefined
   const statusLabel = pendingConfirmation
     ? t('sidepanel.statusAwaiting')
     : generating
@@ -2300,14 +2321,16 @@ export default function App() {
       icon: 'sliders' as const,
       run: () => void handleSend(`/${command.name}`),
     })),
-    ...providers.map((item) => ({
-      id: `model:${item.id}`,
-      group: t('palette.models'),
-      label: item.model,
-      hint: item.name,
-      icon: 'server' as const,
-      run: () => void handleProviderChange(item.id),
-    })),
+    ...providers.flatMap((item) =>
+      item.models.map((model) => ({
+        id: `model:${item.id}:${model.id}`,
+        group: t('palette.models'),
+        label: model.id,
+        hint: item.name,
+        icon: 'server' as const,
+        run: () => handleModelSelect({ providerId: item.id, model: model.id }),
+      })),
+    ),
     {
       id: 'action:new-session',
       group: t('palette.other'),
@@ -3055,16 +3078,20 @@ export default function App() {
                   borderTop: `1px solid ${color.borderMuted}`,
                 }}
               >
-                {providers.length > 0 ? (
+                {providers.some((item) => item.models.length > 0) ? (
                   <ModelPicker
                     providers={providers}
-                    value={provider?.id ?? ''}
+                    value={
+                      provider && activeModel
+                        ? { providerId: provider.id, model: activeModel }
+                        : null
+                    }
                     disabled={generating}
-                    onChange={handleProviderChange}
+                    onChange={handleModelSelect}
                     style={{ flex: '1 1 auto', minWidth: 0 }}
                     streamingLabel={
-                      provider
-                        ? provider.supportsStreaming
+                      activeModelConfig
+                        ? activeModelConfig.supportsStreaming
                           ? t('sidepanel.streaming')
                           : t('sidepanel.nonStreaming')
                         : undefined
@@ -3254,7 +3281,7 @@ export default function App() {
                 inputTokens={tokenUsage.inputTokens}
                 outputTokens={tokenUsage.outputTokens}
                 contextTokens={contextTokens}
-                contextWindow={provider?.contextWindow ?? DEFAULT_CONTEXT_WINDOW}
+                contextWindow={activeModelConfig?.contextWindow ?? DEFAULT_CONTEXT_WINDOW}
               />
             </div>
           </footer>

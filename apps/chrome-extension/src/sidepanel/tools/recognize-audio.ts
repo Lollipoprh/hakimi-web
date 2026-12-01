@@ -2,11 +2,11 @@ import {
   createChatCompletion,
   parseEndpoint,
   type ChatContentPart,
-  type ProviderConfig,
 } from 'llm-client'
 import type { AgentTool, ToolResult } from 'agent-core'
 import type { BrowserToolResponse } from 'browser-tools'
 import { MESSAGE_TYPES } from '../../shared/index'
+import type { MultimodalTarget } from '../../shared/storage'
 import { prepareAudioForModel } from './audio-codec'
 
 interface FetchMediaData {
@@ -28,8 +28,9 @@ const MAX_RECOGNITION_CHARS = 6000
  *
  * 识别结果是临时证据，不落库；注册条件见 sidepanel/App.tsx。
  */
-export function createRecognizeAudioTool(recognitionProvider: ProviderConfig): AgentTool {
-  const parsed = parseEndpoint(recognitionProvider.baseUrl)
+export function createRecognizeAudioTool(target: MultimodalTarget): AgentTool {
+  const { provider, model } = target
+  const parsed = parseEndpoint(provider.baseUrl)
 
   return {
     name: 'recognize_audio',
@@ -69,12 +70,19 @@ export function createRecognizeAudioTool(recognitionProvider: ProviderConfig): A
           message: `音频识别供应商的 Base URL 无效：${parsed.error}`,
         }
       }
-      if (recognitionProvider.supportsAudio !== true) {
+      if (!model.supportsAudio) {
         return {
           ok: false,
           code: 'invalid_args',
           message:
-            '所选音频识别供应商未勾选「支持音频输入」。请在设置 → 供应商中开启，或改选一个音频模型。',
+            '所选音频识别模型未开启「音频输入」。请在设置 → 供应商 → 模型列表里勾选，或改选一个音频模型。',
+        }
+      }
+      if (!model.id) {
+        return {
+          ok: false,
+          code: 'invalid_args',
+          message: '所选音频识别模型缺少模型名。请在设置 → 供应商 → 模型列表中补全。',
         }
       }
 
@@ -119,8 +127,8 @@ export function createRecognizeAudioTool(recognitionProvider: ProviderConfig): A
       try {
         const result = await createChatCompletion({
           chatCompletionsUrl: parsed.endpoint.chatCompletionsUrl,
-          apiKey: recognitionProvider.apiKey,
-          model: recognitionProvider.model,
+          apiKey: provider.apiKey,
+          model: model.id,
           messages: [{ role: 'user', content }],
           signal: context.signal,
           timeoutMs: 110_000,
@@ -138,13 +146,13 @@ export function createRecognizeAudioTool(recognitionProvider: ProviderConfig): A
 
         return {
           ok: true,
-          message: `已用 ${recognitionProvider.name} 识别音频（${Math.round(fetched.data.byteLength / 1024)} KB${
+          message: `已用 ${provider.name} · ${model.id} 识别音频（${Math.round(fetched.data.byteLength / 1024)} KB${
             encoded.durationSec ? `，约 ${Math.round(encoded.durationSec)} 秒` : ''
           }）`,
           data: {
             text: clipped,
-            providerName: recognitionProvider.name,
-            modelName: recognitionProvider.model,
+            providerName: provider.name,
+            modelName: model.id,
             sourceUrl: url,
             ...(encoded.durationSec ? { durationSec: encoded.durationSec } : {}),
             // 识别结果是临时证据：不设 mediaMode，也不会注入媒体

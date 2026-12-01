@@ -7,6 +7,7 @@ describe('parseEndpoint', () => {
     expect(result.ok).toBe(true)
     if (!result.ok) return
     expect(result.endpoint.chatCompletionsUrl).toBe('https://api.example.com/chat/completions')
+    expect(result.endpoint.modelsUrl).toBe('https://api.example.com/models')
     expect(result.endpoint.originPattern).toBe('https://api.example.com/*')
     expect(result.endpoint.isLocal).toBe(false)
   })
@@ -16,6 +17,7 @@ describe('parseEndpoint', () => {
     expect(result.ok).toBe(true)
     if (!result.ok) return
     expect(result.endpoint.chatCompletionsUrl).toBe('https://api.example.com/v1/chat/completions')
+    expect(result.endpoint.modelsUrl).toBe('https://api.example.com/v1/models')
   })
 
   it('does not duplicate an existing /chat/completions path', () => {
@@ -23,6 +25,7 @@ describe('parseEndpoint', () => {
     expect(result.ok).toBe(true)
     if (!result.ok) return
     expect(result.endpoint.chatCompletionsUrl).toBe('https://api.example.com/v1/chat/completions')
+    expect(result.endpoint.modelsUrl).toBe('https://api.example.com/v1/models')
   })
 
   it('allows http only for local hosts', () => {
