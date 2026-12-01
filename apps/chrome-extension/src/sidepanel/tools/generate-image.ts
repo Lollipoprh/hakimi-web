@@ -13,6 +13,36 @@ interface GenerateImageArgs {
   reference_images?: string[]
 }
 
+const MAX_REMOTE_GENERATED_IMAGES = 4
+
+/** 从模型回复里收集 https 图片链接：image_url 分片 + markdown / HTML / 裸链接 */
+function collectRemoteImageUrls(
+  remoteImages: readonly string[],
+  textParts: readonly string[],
+): string[] {
+  const out: string[] = []
+  const push = (url: string) => {
+    const value = url.trim()
+    if (!/^https?:\/\//i.test(value)) return
+    if (out.includes(value) || out.length >= MAX_REMOTE_GENERATED_IMAGES) return
+    out.push(value)
+  }
+  for (const url of remoteImages) push(url)
+  for (const text of textParts) {
+    // markdown 图片语法
+    for (const match of text.matchAll(/!\[[^\]]*\]\((https?:\/\/[^\s)]+)\)/g)) push(match[1])
+    // HTML <img src="...">
+    for (const match of text.matchAll(/<img[^>]+src=["']([^"']+)["']/gi)) push(match[1])
+    // 裸图片链接（带常见图片扩展名）
+    for (const match of text.matchAll(
+      /https?:\/\/[^\s"'<>()]+\.(?:png|jpe?g|webp|gif)(?:\?[^\s"'<>)]*)?/gi,
+    )) {
+      push(match[0])
+    }
+  }
+  return out
+}
+
 /**
  * 根据已配置的生成目标创建 generate_image 工具。
  * 仅当主模型不支持自然返回图片（supportsImageGeneration !== true）且
@@ -48,6 +78,8 @@ export function createGenerateImageTool(target: MultimodalTarget): AgentTool {
       required: ['prompt'],
     },
     readOnly: false,
+    // 生图请求通常远慢于普通工具；不声明时会被全局 20s 工具超时中断
+    timeoutMs: 120_000,
     execute: async (args, context) => {
       const { prompt, reference_images } = args as unknown as GenerateImageArgs
 
@@ -102,7 +134,8 @@ export function createGenerateImageTool(target: MultimodalTarget): AgentTool {
           model: model.id,
           messages: [{ role: 'user', content }],
           signal: context.signal,
-          timeoutMs: 120_000,
+          // 留出 10s 余量，让供应商超时先以可读错误返回，而不是撞上工具硬超时
+          timeoutMs: 110_000,
         }
 
         const result = await createChatCompletion(request)
@@ -129,28 +162,35 @@ export function createGenerateImageTool(target: MultimodalTarget): AgentTool {
           if (!dataUrls.includes(img.dataUrl)) dataUrls.push(img.dataUrl)
         }
 
-        if (dataUrls.length === 0) {
+        // 不少供应商在 Chat Completions 里只返回 https 图片链接而不是 data URL。
+        // 远程链接交给 Agent Loop 透传到界面渲染；markdown 图片语法也按同样方式兜底。
+        const remoteImageUrls = collectRemoteImageUrls(result.remoteImages, textParts)
+
+        if (dataUrls.length === 0 && remoteImageUrls.length === 0) {
+          const textLength = textParts.join('').trim().length
           return {
             ok: false,
             code: 'execution_failed',
             message:
-              '生成供应商没有返回图片。可能原因：该供应商不支持在 Chat Completions 中返回图片，' +
-              '或返回了远程 URL（客户端仅支持 data URL）。',
+              `生成供应商没有返回图片（finish_reason: ${result.finishReason ?? '未知'}，文本 ${textLength} 字）。` +
+              '当前支持 data URL、https 图片链接、markdown / HTML 图片语法和 message.images 字段；' +
+              '如果供应商用了其他字段，请把原始响应贴出来。',
           }
         }
 
+        const images = dataUrls.length + remoteImageUrls.length
         return {
           ok: true,
-          message: `已生成 ${dataUrls.length} 张图片，来自 ${provider.name} · ${model.id}。`,
+          message: `已生成 ${images} 张图片，来自 ${provider.name} · ${model.id}。`,
           data: {
-            count: dataUrls.length,
+            count: images,
             providerName: provider.name,
             modelName: model.id,
             providerNote: textParts.join('').trim(),
-            // 交给 Agent Loop 注入为 user 消息；不进工具文本，避免 base64 撑爆上下文
-            imageParts: dataUrls,
-            // 生成的图片属于用户成果：请求结束后由宿主持久化（受设置上限约束）
-            mediaMode: 'persist',
+            // data URL 交给 Agent Loop 注入为 user 消息并持久化；不进工具文本，避免 base64 撑爆上下文
+            ...(dataUrls.length > 0 ? { imageParts: dataUrls, mediaMode: 'persist' } : {}),
+            // 远程链接由 Agent Loop 透传到界面直接渲染，不下载、不落库
+            ...(remoteImageUrls.length > 0 ? { remoteImageUrls } : {}),
           },
         }
       } catch (error) {

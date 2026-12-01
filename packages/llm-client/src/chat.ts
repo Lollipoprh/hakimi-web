@@ -133,7 +133,12 @@ export async function createChatCompletion(request: ChatRequest): Promise<ChatRe
     const toolCalls = normalizeToolCalls(getChoiceMessageToolCalls(choice))
     const usage = parseUsage(payload)
 
-    if (!text && generatedImages.length === 0 && toolCalls.length === 0) {
+    if (
+      !text &&
+      generatedImages.length === 0 &&
+      remoteImages.length === 0 &&
+      toolCalls.length === 0
+    ) {
       throw new LLMError('protocol', '返回结构缺少 message.content')
     }
 
@@ -351,8 +356,8 @@ function normalizeError(error: unknown, context: RequestContext): LLMError {
 }
 
 interface NormalizedChoice {
-  message?: { content?: unknown; tool_calls?: unknown }
-  delta?: { content?: unknown; tool_calls?: unknown }
+  message?: { content?: unknown; tool_calls?: unknown; images?: unknown }
+  delta?: { content?: unknown; tool_calls?: unknown; images?: unknown }
   finish_reason?: unknown
 }
 
@@ -512,17 +517,27 @@ function extractResponseContent(choice: NormalizedChoice | null): {
   parts: ChatContentPart[] | null
 } {
   const content = choice?.message?.content
+  const generatedImages: GeneratedImage[] = []
+  const remoteImages: string[] = []
+
+  // 部分网关（New API / One API 等）把生成图片放在非标准的 message.images 里，
+  // 而不是 message.content 的 image_url 分片；两种位置都要解析。
+  extractMessageImages(choice?.message?.images, generatedImages, remoteImages)
 
   // 传统字符串路径
   if (typeof content === 'string') {
-    return { text: content, generatedImages: [], remoteImages: [], parts: null }
+    let text = extractInlineImages(content, generatedImages, remoteImages)
+    const rawImage = maybeRawBase64Image(text)
+    if (rawImage) {
+      addResponseImage(rawImage, generatedImages, remoteImages)
+      text = ''
+    }
+    return { text, generatedImages, remoteImages, parts: null }
   }
 
   // 数组路径（多模态响应：文本 + 图片 混合）
   if (Array.isArray(content)) {
     let text = ''
-    const generatedImages: GeneratedImage[] = []
-    const remoteImages: string[] = []
     const parts: ChatContentPart[] = []
 
     for (const part of content) {
@@ -530,23 +545,23 @@ function extractResponseContent(choice: NormalizedChoice | null): {
       const record = part as Record<string, unknown>
       const type = record.type
       if (type === 'text' && typeof record.text === 'string') {
-        text += record.text
-        parts.push({ type: 'text', text: record.text })
+        // 有些网关把图片以 data URL 或裸 base64 塞进 text 分片，先抽出来，避免撑爆上下文
+        let partText = extractInlineImages(record.text, generatedImages, remoteImages)
+        const rawImage = maybeRawBase64Image(partText)
+        if (rawImage) {
+          addResponseImage(rawImage, generatedImages, remoteImages)
+          partText = ''
+        }
+        if (partText) {
+          text += partText
+          parts.push({ type: 'text', text: partText })
+        }
       } else if (type === 'image_url' && typeof record.image_url === 'object') {
         const urlObj = record.image_url as Record<string, unknown>
         const url = urlObj.url
         if (typeof url === 'string') {
           parts.push({ type: 'image_url', image_url: { url } })
-          if (url.startsWith('data:')) {
-            const mimeTypeMatch = url.match(/^data:([^;]+);/)
-            generatedImages.push({
-              mimeType: mimeTypeMatch?.[1] ?? 'image/png',
-              dataUrl: url,
-            })
-          } else if (/^https?:\/\//i.test(url)) {
-            // 远程图片由界面直接渲染；不下载、不转成 data URL
-            remoteImages.push(url)
-          }
+          addResponseImage(url, generatedImages, remoteImages)
         }
       }
       // 其他 part 类型（如 input_audio）忽略
@@ -555,5 +570,82 @@ function extractResponseContent(choice: NormalizedChoice | null): {
     return { text, generatedImages, remoteImages, parts }
   }
 
-  return { text: '', generatedImages: [], remoteImages: [], parts: null }
+  return { text: '', generatedImages, remoteImages, parts: null }
+}
+
+/** text 里内联的 data URL 图片：抽到生成图并从文本中移除 */
+const INLINE_DATA_URL_IMAGE = /data:image\/[a-z0-9.+-]+;base64,[a-z0-9+/=\s]+/gi
+
+function extractInlineImages(
+  text: string,
+  generatedImages: GeneratedImage[],
+  remoteImages: string[],
+): string {
+  if (!text.includes('data:image/')) return text
+  return text.replace(INLINE_DATA_URL_IMAGE, (match) => {
+    addResponseImage(match.trim(), generatedImages, remoteImages)
+    return ''
+  })
+}
+
+/**
+ * 有些供应商直接把裸 base64 当文本返回（长度通常几十万字符）。
+ * 只在整段文本几乎全是 base64 字符时兜底，避免误伤正常回答。
+ */
+function maybeRawBase64Image(text: string): string | null {
+  const value = text.trim()
+  if (value.length < 1000) return null
+  if (!/^[A-Za-z0-9+/=\r\n]+$/.test(value)) return null
+  const base64 = value.replace(/\s+/g, '')
+  if (base64.length < 1000) return null
+  return `data:image/png;base64,${base64}`
+}
+
+/** 单个图片地址：data URL 归为生成图，http(s) 归为远程图；重复项忽略 */
+function addResponseImage(
+  url: string,
+  generatedImages: GeneratedImage[],
+  remoteImages: string[],
+): void {
+  const value = url.trim()
+  if (/^data:image\//i.test(value)) {
+    if (generatedImages.some((image) => image.dataUrl === value)) return
+    const mimeTypeMatch = value.match(/^data:([^;]+);/)
+    generatedImages.push({ mimeType: mimeTypeMatch?.[1] ?? 'image/png', dataUrl: value })
+    return
+  }
+  if (/^https?:\/\//i.test(value) && !remoteImages.includes(value)) remoteImages.push(value)
+}
+
+/** 解析 message.images：兼容字符串、image_url 对象、url / b64_json / data 字段 */
+function extractMessageImages(
+  raw: unknown,
+  generatedImages: GeneratedImage[],
+  remoteImages: string[],
+): void {
+  if (!Array.isArray(raw)) return
+
+  for (const entry of raw) {
+    if (typeof entry === 'string') {
+      addResponseImage(entry, generatedImages, remoteImages)
+      continue
+    }
+    if (!entry || typeof entry !== 'object') continue
+
+    const record = entry as Record<string, unknown>
+    const imageUrl = record.image_url
+    if (typeof imageUrl === 'string') {
+      addResponseImage(imageUrl, generatedImages, remoteImages)
+    } else if (imageUrl && typeof imageUrl === 'object') {
+      const url = (imageUrl as Record<string, unknown>).url
+      if (typeof url === 'string') addResponseImage(url, generatedImages, remoteImages)
+    }
+    if (typeof record.url === 'string') addResponseImage(record.url, generatedImages, remoteImages)
+    if (typeof record.data === 'string' && record.data.startsWith('data:')) {
+      addResponseImage(record.data, generatedImages, remoteImages)
+    }
+    if (typeof record.b64_json === 'string' && record.b64_json) {
+      addResponseImage(`data:image/png;base64,${record.b64_json}`, generatedImages, remoteImages)
+    }
+  }
 }

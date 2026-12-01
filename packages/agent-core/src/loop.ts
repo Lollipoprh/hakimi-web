@@ -217,12 +217,16 @@ export async function runAgentLoop(options: AgentRunOptions): Promise<AgentRunRe
 
       // 工具返回的图片证据：从工具文本里剥离 base64，改为一条 user 消息注入。
       // 放在 tool 消息之后，保持 assistant(tool_calls) -> tool -> user(图片) 的合法顺序。
-      const { payload, imageParts, mediaMode } = extractToolImages(executed.modelPayload)
+      const { payload, imageParts, remoteImageUrls, mediaMode } = extractToolImages(executed.modelPayload)
       messages.push({
         role: 'tool',
         tool_call_id: call.id,
         content: buildToolContent(call.function.name, payload),
       })
+      // 工具返回的远程图片（生图供应商常见）：直接交给宿主渲染，不下载、不落库
+      for (const url of remoteImageUrls) {
+        if (!collectedRemoteImages.includes(url)) collectedRemoteImages.push(url)
+      }
       if (imageParts.length > 0) {
         // 只有显式声明 persist 的产出才交给宿主保存；识别类工具保持临时
         if (mediaMode === 'persist') {
@@ -430,6 +434,11 @@ async function executeToolCall(params: ExecuteToolParams): Promise<ExecutedToolC
     return fail('cancelled', '任务已取消，调用未执行')
   }
 
+  // 工具可声明自己的超时，但不会超过全局硬上限
+  const effectiveTimeoutMs = tool.timeoutMs
+    ? Math.min(tool.timeoutMs, MAX_TOOL_TIMEOUT_MS)
+    : toolTimeoutMs
+
   let result: ToolResult
   try {
     result = await runToolWithTimeout(
@@ -440,12 +449,12 @@ async function executeToolCall(params: ExecuteToolParams): Promise<ExecutedToolC
         round,
         ...(confirmationChoice ? { confirmationChoice } : {}),
       },
-      tool.timeoutMs ? Math.min(tool.timeoutMs, MAX_TOOL_TIMEOUT_MS) : toolTimeoutMs,
+      effectiveTimeoutMs,
       params.signal,
     )
   } catch (error) {
     if (error instanceof ToolTimeoutError) {
-      return fail('timeout', `工具执行超时（超过 ${Math.round(toolTimeoutMs / 1000)} 秒）`)
+      return fail('timeout', `工具执行超时（超过 ${Math.round(effectiveTimeoutMs / 1000)} 秒）`)
     }
     if (error instanceof ToolCancelledError) {
       return fail('cancelled', '任务已取消')
@@ -650,31 +659,50 @@ function releaseMedia(
 export function extractToolImages(payload: Record<string, unknown>): {
   payload: Record<string, unknown>
   imageParts: string[]
+  remoteImageUrls: string[]
   mediaMode: 'persist' | 'temporary'
 } {
   const data = payload.data
   if (!data || typeof data !== 'object' || Array.isArray(data)) {
-    return { payload, imageParts: [], mediaMode: 'temporary' }
+    return { payload, imageParts: [], remoteImageUrls: [], mediaMode: 'temporary' }
   }
 
   const record = data as Record<string, unknown>
   const raw = record.imageParts
   const mediaMode = record.mediaMode === 'persist' ? 'persist' : 'temporary'
-  if (!Array.isArray(raw)) return { payload, imageParts: [], mediaMode }
+  const imageParts = Array.isArray(raw)
+    ? raw
+        .filter((item): item is string => typeof item === 'string' && item.startsWith('data:image/'))
+        .slice(0, MAX_INJECTED_IMAGES)
+    : []
 
-  const imageParts = raw
-    .filter((item): item is string => typeof item === 'string' && item.startsWith('data:image/'))
-    .slice(0, MAX_INJECTED_IMAGES)
+  // 生成类工具返回的 https 图片链接：只交给界面渲染，不注入上下文、不落库
+  const rawRemote = record.remoteImageUrls
+  const remoteImageUrls = Array.isArray(rawRemote)
+    ? rawRemote
+        .filter(
+          (item): item is string => typeof item === 'string' && /^https?:\/\//i.test(item),
+        )
+        .slice(0, MAX_INJECTED_IMAGES)
+    : []
 
-  if (imageParts.length === 0) return { payload, imageParts: [], mediaMode }
+  if (imageParts.length === 0 && remoteImageUrls.length === 0) {
+    return { payload, imageParts: [], remoteImageUrls: [], mediaMode }
+  }
 
-  const { imageParts: _omitted, mediaMode: _mode, ...rest } = record
+  const {
+    imageParts: _omitted,
+    remoteImageUrls: _remote,
+    mediaMode: _mode,
+    ...rest
+  } = record
   return {
     payload: {
       ...payload,
-      data: { ...rest, imageCount: imageParts.length },
+      data: { ...rest, imageCount: imageParts.length + remoteImageUrls.length },
     },
     imageParts,
+    remoteImageUrls,
     mediaMode,
   }
 }
