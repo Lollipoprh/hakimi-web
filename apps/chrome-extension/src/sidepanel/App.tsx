@@ -189,7 +189,7 @@ const TRANSLATE_REQUEST_TTL_MS = 60_000
 const COMPOSER_MAX_HEIGHT = 132
 
 /**
- * 让输入框高度贴合内容：空着时一行，多行输入后长到上限。
+ * 让输入框高度贴合内容：空着时两行，多行输入后长到上限。
  *
  * placeholder 也参与 scrollHeight 计算：侧栏刚打开时 iframe 宽度可能还没铺开，
  * 这段时间测量到的占位文案会折成很多行，空输入框被误判成「内容超高」而撑到上限
@@ -637,7 +637,7 @@ export default function App() {
     bottomRef.current?.scrollIntoView({ block: 'end' })
   }, [messages])
 
-  // 输入框随内容自动增高：空闲时只占一行，多行输入后再长到上限
+  // 输入框随内容自动增高：空闲时占两行，多行输入后再长到上限
   useEffect(() => {
     syncComposerHeight(composerRef.current)
   }, [input])
@@ -3242,7 +3242,7 @@ export default function App() {
                     : t('sidepanel.inputPlaceholderNoProvider')
                 }
                 disabled={!provider || loading}
-                rows={1}
+                rows={2}
                 style={{
                   display: 'block',
                   border: 'none',
