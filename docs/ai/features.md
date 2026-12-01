@@ -28,6 +28,11 @@ Use these product terms to find files and symbols. Line numbers belong in the ge
 - Logic: `packages/llm-client/src/connection-test.ts` (`testConnection`)
 - UI: `apps/chrome-extension/src/options/App.tsx`, `apps/chrome-extension/src/options/ProviderForm.tsx`
 
+## Version log in settings
+
+- Data: `apps/chrome-extension/src/options/changelog.ts` (`ChangelogEntry`, `ChangelogSection`, `CHANGELOG_ENTRIES`) — user-authored, user-facing release notes written by hand for every release, newest first, with optional section titles per interface language
+- UI: `apps/chrome-extension/src/options/App.tsx` (`ChangelogPanel`) — a vertical timeline from newest to oldest, one bubble card per version carrying the version number + date as its title and the grouped change list as its body; an empty state is shown while no entry exists
+
 ## Model list discovery (fetch models from a provider)
 
 - Endpoint derivation: `packages/llm-client/src/endpoint.ts` (`EndpointInfo.modelsUrl`) — `/chat/completions` is replaced by `/models` on the same prefix, so a root URL, a `/v1` URL and a full chat URL all resolve correctly

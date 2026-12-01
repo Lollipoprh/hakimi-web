@@ -1,0 +1,85 @@
+// 版本日志数据：设置页「版本日志」栏目唯一的数据来源。
+//
+// 只放面向用户的更新内容（不写内部重构细节）。版本记录按新到旧排列，
+// 渲染顺序与数组顺序一致，因此新增版本时请插到数组最前面。
+
+import type { Lang } from '../shared/i18n'
+
+export interface ChangelogSection {
+  /** 分组标题；留空时该组条目直接作为列表项 */
+  title?: string
+  items: string[]
+}
+
+export interface ChangelogEntry {
+  /** 版本号，例如 1.0.3；发版时与 apps/chrome-extension/package.json 的 version 对齐 */
+  version: string
+  /** 更新日期，格式 YYYY-MM-DD */
+  date: string
+  /** 面向用户的更新内容，按界面语言分别维护 */
+  sections: Record<Lang, ChangelogSection[]>
+}
+
+/** 新版本在前 */
+export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    version: '1.0.3',
+    date: '2026-12-01',
+    sections: {
+      zh: [
+        {
+          title: '设置页调整',
+          items: [
+            '「供应商」支持为同一供应商配置多个模型，并可分别设置每个模型的可用能力（流式输出、工具调用、图片输入、图片生成）与上下文窗口。',
+            '新增「多模态模型」设置项：主对话使用文本模型时，图片识别与图片生成会自动调用这里配置的模型，主对话本身仍然是文本模型。',
+            '新增「版本日志」，可随时查看每个版本的更新内容。',
+          ],
+        },
+        {
+          title: '多模态能力',
+          items: [
+            '主对话模型支持图片理解或图片生成时，可直接在会话中识别图片、生成图片。',
+            '主对话使用文本模型时，只要在「设置 → 多模态模型」中配置了对应模型，同样可以识别或生成图片。',
+            '新增「自动识别媒体」开关：开启后，模型会根据任务自行判断并读取页面中的关键图片（不会读取全部图片）；关闭后，只有在你明确要求时才会读取图片。',
+            '新增截图：可截取当前页面可见区域，作为图片加入会话。',
+          ],
+        },
+        {
+          items: [
+            '对话气泡支持直接显示图片。',
+            '任务记录不再在侧边栏拉宽时总是自动展开，可在记录区关闭自动展开。',
+            '新增网页右键菜单入口：可将选中的文字发送到当前会话草稿（不会自动发送）。',
+            '界面细节与交互体验优化。',
+          ],
+        },
+      ],
+      en: [
+        {
+          title: 'Settings page',
+          items: [
+            'A provider can now hold multiple models, each with its own capabilities (streaming, tool calls, image input, image generation) and context window.',
+            'New “Multimodal Models” section: when the main conversation uses a text model, image recognition and image generation automatically use the model configured here, while the conversation itself stays text-only.',
+            'New “Version log” section for browsing release notes.',
+          ],
+        },
+        {
+          title: 'Multimodal features',
+          items: [
+            'If the main model supports image understanding or image generation, you can recognize and generate images directly in the conversation.',
+            'With a text-only main model, you can still recognize or generate images as long as the matching model is configured under Settings → Multimodal Models.',
+            'New “Auto-recognize media” toggle: when on, the model decides which relevant images on the page to read (never all of them); when off, images are only read when you explicitly ask.',
+            'New screenshot action: capture the visible part of the page and add it to the conversation as an image.',
+          ],
+        },
+        {
+          items: [
+            'Chat bubbles can now display images directly.',
+            'Task history no longer always auto-expands when the panel gets wide; auto-expand can be turned off in the history pane.',
+            'New page context-menu entry that sends the selected text to the current conversation draft (it is never sent automatically).',
+            'Interface details and interaction polish.',
+          ],
+        },
+      ],
+    },
+  },
+]

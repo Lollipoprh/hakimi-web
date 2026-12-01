@@ -37,6 +37,7 @@ import {
   type LogStats,
 } from '../shared/step-log-storage'
 import ProviderForm from './ProviderForm'
+import { CHANGELOG_ENTRIES, type ChangelogEntry } from './changelog'
 import { contentStyle, shellStyle, sidebarHeaderStyle, sidebarStyle } from './styles'
 import { LANG_PREF_VALUES, type LangPref } from '../shared/i18n'
 import { langDisplayName, useI18n, type I18n } from '../shared/useI18n'
@@ -48,6 +49,7 @@ import {
   Badge,
   Button,
   Card,
+  EmptyState,
   Field,
   Icon,
   Input,
@@ -56,12 +58,13 @@ import {
   color,
   fontSize,
   fontWeight,
+  radius,
   space,
   type IconName,
   type SelectGroup,
 } from '../ui'
 
-type MenuKey = 'providers' | 'multimodal' | 'limits' | 'logs' | 'general'
+type MenuKey = 'providers' | 'multimodal' | 'limits' | 'logs' | 'general' | 'changelog'
 
 interface MenuItem {
   key: MenuKey
@@ -105,6 +108,12 @@ export default function App() {
         icon: 'monitor',
         label: t('options.navGeneral'),
         desc: t('options.navGeneralDesc'),
+      },
+      {
+        key: 'changelog',
+        icon: 'info',
+        label: t('options.navChangelog'),
+        desc: t('options.navChangelogDesc'),
       },
     ],
     [t],
@@ -451,6 +460,8 @@ export default function App() {
         {activeMenu === 'general' && (
           <GeneralPanel pref={pref} currentLang={lang} onPrefChange={setPref} />
         )}
+
+        {activeMenu === 'changelog' && <ChangelogPanel entries={CHANGELOG_ENTRIES} />}
 
         <footer
           style={{
@@ -859,6 +870,133 @@ function GeneralPanel({ pref, currentLang, onPrefChange }: GeneralPanelProps) {
           </Field>
         </div>
       </Card>
+    </>
+  )
+}
+
+// ———————————————————————————————————— ChangelogPanel ————————————————————————————————————
+
+/** 时间轴左侧留白：容纳竖线与节点圆点 */
+const TIMELINE_INDENT = 30
+/** 节点圆点直径与竖线宽度 */
+const TIMELINE_DOT_SIZE = 10
+const TIMELINE_LINE_WIDTH = 2
+
+interface ChangelogPanelProps {
+  entries: ChangelogEntry[]
+}
+
+function ChangelogPanel({ entries }: ChangelogPanelProps) {
+  const { t, lang } = useI18n()
+
+  return (
+    <>
+      <PageHeader
+        title={t('options.changelogTitle')}
+        description={t('options.changelogDesc')}
+      />
+
+      {entries.length === 0 ? (
+        <Card>
+          <EmptyState
+            icon="info"
+            title={t('options.changelogEmptyTitle')}
+            description={t('options.changelogEmptyDesc')}
+          />
+        </Card>
+      ) : (
+        <div style={{ position: 'relative', paddingLeft: TIMELINE_INDENT }}>
+          <span
+            aria-hidden="true"
+            style={{
+              position: 'absolute',
+              left: (TIMELINE_DOT_SIZE - TIMELINE_LINE_WIDTH) / 2,
+              top: 12,
+              bottom: 12,
+              width: TIMELINE_LINE_WIDTH,
+              background: color.border,
+              borderRadius: radius.pill,
+            }}
+          />
+          {entries.map((entry) => (
+            <div
+              key={`${entry.version}-${entry.date}`}
+              style={{ position: 'relative', marginBottom: space.xl }}
+            >
+              <span
+                aria-hidden="true"
+                style={{
+                  position: 'absolute',
+                  left: -TIMELINE_INDENT,
+                  top: 16,
+                  width: TIMELINE_DOT_SIZE,
+                  height: TIMELINE_DOT_SIZE,
+                  boxSizing: 'border-box',
+                  borderRadius: radius.pill,
+                  border: `2px solid ${color.surface}`,
+                  background: color.primary,
+                }}
+              />
+              <Card>
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'baseline',
+                    justifyContent: 'space-between',
+                    flexWrap: 'wrap',
+                    gap: space.sm,
+                  }}
+                >
+                  <span
+                    style={{
+                      fontSize: fontSize.lg,
+                      fontWeight: fontWeight.semibold,
+                      color: color.text,
+                    }}
+                  >
+                    v{entry.version}
+                  </span>
+                  <span style={{ fontSize: fontSize.sm, color: color.textMuted }}>
+                    {entry.date}
+                  </span>
+                </div>
+                {entry.sections[lang].map((section, sectionIndex) => (
+                  <div
+                    key={sectionIndex}
+                    style={{ marginTop: sectionIndex === 0 ? space.md : space.lg }}
+                  >
+                    {section.title && (
+                      <div
+                        style={{
+                          marginBottom: space.xs,
+                          fontSize: fontSize.md,
+                          fontWeight: fontWeight.semibold,
+                          color: color.text,
+                        }}
+                      >
+                        {section.title}
+                      </div>
+                    )}
+                    <ul
+                      style={{
+                        margin: 0,
+                        paddingLeft: 18,
+                        fontSize: fontSize.md,
+                        color: color.textBody,
+                        lineHeight: 1.7,
+                      }}
+                    >
+                      {section.items.map((item, itemIndex) => (
+                        <li key={itemIndex}>{item}</li>
+                      ))}
+                    </ul>
+                  </div>
+                ))}
+              </Card>
+            </div>
+          ))}
+        </div>
+      )}
     </>
   )
 }

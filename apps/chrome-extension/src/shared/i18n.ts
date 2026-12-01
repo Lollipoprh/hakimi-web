@@ -169,6 +169,8 @@ const zh = {
   'options.navLogsDesc': '本地任务记录',
   'options.navGeneral': '通用',
   'options.navGeneralDesc': '界面语言',
+  'options.navChangelog': '版本日志',
+  'options.navChangelogDesc': '版本更新记录',
   'options.providersTitle': '供应商',
   'options.providersDesc':
     '配置 OpenAI 兼容的模型供应商。所有配置只保存在本机浏览器中，不会上传。',
@@ -226,6 +228,10 @@ const zh = {
   'options.langEn': 'English',
   'options.languageScopeNote':
     '扩展名称、应用商店描述与工具栏提示由 Chrome 在加载扩展时按浏览器语言解析，修改语言偏好后可能需要重启浏览器或重新加载扩展。',
+  'options.changelogTitle': '版本日志',
+  'options.changelogDesc': '面向用户的版本更新记录，最新版本在最上方。',
+  'options.changelogEmptyTitle': '暂无更新记录',
+  'options.changelogEmptyDesc': '发布新版本后，这里会显示版本号、更新日期与更新内容。',
 
   'providerForm.editTitle': '编辑供应商',
   'providerForm.newTitle': '新增供应商',
@@ -583,6 +589,8 @@ const en: Record<MessageKey, string> = {
   'options.navLogsDesc': 'Local task records',
   'options.navGeneral': 'General',
   'options.navGeneralDesc': 'Interface language',
+  'options.navChangelog': 'Version log',
+  'options.navChangelogDesc': 'Release notes',
   'options.providersTitle': 'Providers',
   'options.providersDesc':
     'Configure OpenAI-compatible model providers. Everything stays in this browser and is never uploaded.',
@@ -641,6 +649,11 @@ const en: Record<MessageKey, string> = {
   'options.langEn': 'English',
   'options.languageScopeNote':
     'The extension name, store description and toolbar tooltip are resolved by Chrome from the browser language when the extension loads, so changing the language preference may require restarting the browser or reloading the extension.',
+  'options.changelogTitle': 'Version log',
+  'options.changelogDesc': 'User-facing release notes, newest version first.',
+  'options.changelogEmptyTitle': 'No release notes yet',
+  'options.changelogEmptyDesc':
+    'Once a new version ships, its version, date and changes will appear here.',
 
   'providerForm.editTitle': 'Edit provider',
   'providerForm.newTitle': 'Add provider',
