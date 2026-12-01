@@ -1512,17 +1512,29 @@ const handlers: Record<string, ActionHandler> = {
   [MESSAGE_TYPES.VERIFY_ACTION]: (args) => verifyAction(args),
 }
 
+type ContentMessageListener = (
+  message: unknown,
+  sender: chrome.runtime.MessageSender,
+  sendResponse: (response?: unknown) => void,
+) => boolean | undefined
+
 type GlobalWithInstallFlag = typeof globalThis & {
-  __webChatHelperContentInstalled?: boolean
+  __webChatHelperContentVersion?: number
+  __webChatHelperContentListener?: ContentMessageListener
 }
 
 const globalScope = globalThis as GlobalWithInstallFlag
 
-// 同一文档内可能因重试被重复注入，只安装一次监听器
-if (!globalScope.__webChatHelperContentInstalled) {
-  globalScope.__webChatHelperContentInstalled = true
+// 同一文档内可能因重试或扩展更新被重复注入：
+// 版本号变化时移除旧监听器再注册新的，页面无需刷新即可获得新能力
+const CONTENT_SCRIPT_VERSION = 2
+if (globalScope.__webChatHelperContentVersion !== CONTENT_SCRIPT_VERSION) {
+  globalScope.__webChatHelperContentVersion = CONTENT_SCRIPT_VERSION
+  if (globalScope.__webChatHelperContentListener) {
+    chrome.runtime.onMessage.removeListener(globalScope.__webChatHelperContentListener)
+  }
 
-  chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  const listener: ContentMessageListener = (message, _sender, sendResponse) => {
     if (!isPlainObject(message)) return undefined
     const type = message.type
     if (typeof type !== 'string') return undefined
@@ -1553,5 +1565,8 @@ if (!globalScope.__webChatHelperContentInstalled) {
 
     // 异步响应
     return true
-  })
+  }
+
+  chrome.runtime.onMessage.addListener(listener)
+  globalScope.__webChatHelperContentListener = listener
 }

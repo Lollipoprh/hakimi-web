@@ -51,6 +51,12 @@ export const MESSAGE_TYPES = {
   // 媒体字节抓取（Side Panel -> Service Worker）：跨域下载图片并转 data URL
   FETCH_MEDIA_BYTES: 'media:fetch_bytes',
 
+  // 区域截图：Side Panel -> Service Worker -> Content Script，
+  // Content Script 选完区域后把结果广播给 Side Panel
+  START_REGION_SELECTION: 'capture:start_region',
+  CAPTURE_VISIBLE_TAB: 'capture:visible_tab',
+  REGION_SELECTION_RESULT: 'capture:region_result',
+
   // 配置消息
   GET_PROVIDER_CONFIG: 'config:get_provider',
   SAVE_PROVIDER_CONFIG: 'config:save_provider',
@@ -58,6 +64,22 @@ export const MESSAGE_TYPES = {
   // 右键菜单 -> Side Panel：请求就地翻译当前页面
   TRANSLATE_PAGE_REQUEST: 'translate:page',
 } as const
+
+/** 视口坐标系（CSS px）下的矩形，用于区域截图 */
+export interface RegionRect {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+/** Content Script 选完区域后广播给 Side Panel 的结果 */
+export interface RegionSelectionResult {
+  requestId: string
+  cancelled: boolean
+  rect?: RegionRect
+  dpr?: number
+}
 
 /** 工具动作 -> 消息类型，避免在两处硬编码字符串 */
 export const BROWSER_ACTION_MESSAGE_TYPES: Record<BrowserAction, string> = {

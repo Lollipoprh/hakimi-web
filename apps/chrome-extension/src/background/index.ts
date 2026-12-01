@@ -17,6 +17,7 @@ import type {
 } from 'browser-tools'
 import { BROWSER_ACTION_MESSAGE_TYPES, MESSAGE_TYPES } from '../shared/index'
 import { originPatternFromUrl } from '../shared/permissions'
+import { startRegionOverlay } from './region-overlay'
 import {
   PENDING_TRANSLATE_REQUEST_KEY,
   TRANSLATE_PAGE_MENU_ID,
@@ -170,6 +171,22 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (sender.id !== chrome.runtime.id || sender.tab) return undefined
     const payload = isPlainObject(message.payload) ? message.payload : {}
     void fetchMediaBytes(payload).then(sendResponse)
+    return true
+  }
+
+  // 区域截图：Side Panel 发起选区，Content Script 选完后自行广播结果
+  if (message.type === MESSAGE_TYPES.START_REGION_SELECTION) {
+    if (sender.id !== chrome.runtime.id || sender.tab) return undefined
+    const payload = isPlainObject(message.payload) ? message.payload : {}
+    void startRegionSelection(payload).then(sendResponse)
+    return true
+  }
+
+  // 区域截图第二步：Content Script 隐藏遮罩后，由扩展页面请求截取当前可见区域
+  if (message.type === MESSAGE_TYPES.CAPTURE_VISIBLE_TAB) {
+    if (sender.id !== chrome.runtime.id || sender.tab) return undefined
+    const payload = isPlainObject(message.payload) ? message.payload : {}
+    void captureVisibleTab(payload).then(sendResponse)
     return true
   }
 
@@ -591,17 +608,20 @@ function isRestrictedUrl(url: string): boolean {
 async function ensureContentScript(tabId: number): Promise<void> {
   if (await isContentScriptAlive(tabId)) return
 
-  const files = chrome.runtime.getManifest().content_scripts?.[0]?.js ?? []
-  if (files.length === 0) {
-    throw new Error('未找到 Content Script 构建产物')
-  }
-
-  await chrome.scripting.executeScript({ target: { tabId }, files })
+  await injectContentScript(tabId)
 
   // 构建产物是 loader + 动态 import 的 chunk，监听器要等模块加载完才注册
   if (!(await waitForContentScript(tabId, 1500))) {
     throw new Error('Content Script 注入后仍未响应')
   }
+}
+
+async function injectContentScript(tabId: number): Promise<void> {
+  const files = chrome.runtime.getManifest().content_scripts?.[0]?.js ?? []
+  if (files.length === 0) {
+    throw new Error('未找到 Content Script 构建产物')
+  }
+  await chrome.scripting.executeScript({ target: { tabId }, files })
 }
 
 async function waitForContentScript(tabId: number, timeoutMs: number): Promise<boolean> {
@@ -647,6 +667,72 @@ function normalizeContentResponse(value: unknown): BrowserToolResponse<unknown> 
 
 function fail(code: ToolErrorCode, message: string): BrowserToolResponse<never> {
   return { ok: false, error: { code, message } }
+}
+
+// ---------------------------------------------------------------------------
+// 区域截图
+// ---------------------------------------------------------------------------
+
+async function startRegionSelection(
+  payload: Record<string, unknown>,
+): Promise<BrowserToolResponse<{ started: boolean }>> {
+  const requestId = typeof payload.requestId === 'string' ? payload.requestId : ''
+  const hint = typeof payload.hint === 'string' ? payload.hint : ''
+  if (!requestId) return fail('invalid_args', '缺少截图会话 id')
+
+  const tabId = typeof payload.tabId === 'number' ? payload.tabId : undefined
+  let tab: chrome.tabs.Tab
+  try {
+    tab = await resolveTab(tabId)
+  } catch (error) {
+    return fail('execution_failed', `无法确定目标标签页：${describeError(error)}`)
+  }
+  if (tab.id === undefined) return fail('execution_failed', '无法确定目标标签页')
+  if (!tab.active) return fail('execution_failed', '请先切换到要截图的标签页')
+  if (isRestrictedUrl(tab.url ?? '')) {
+    return fail('unsupported_page', '当前页面不支持截图，请切换到普通网页')
+  }
+
+  try {
+    // 直接用 scripting 注入自包含的遮罩函数：
+    // 不依赖页面里是否已有 Content Script，也不受旧版本监听器影响
+    const [injection] = await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: startRegionOverlay,
+      args: [requestId, hint, MESSAGE_TYPES.REGION_SELECTION_RESULT],
+    })
+    const result = isPlainObject(injection?.result) ? injection.result : null
+    if (result?.started !== true) {
+      return fail('execution_failed', '遮罩未成功创建，请刷新页面后重试')
+    }
+    return { ok: true, data: { started: true } }
+  } catch (error) {
+    return fail('execution_failed', `无法在页面中启动选区：${describeError(error)}`)
+  }
+}
+
+async function captureVisibleTab(
+  payload: Record<string, unknown>,
+): Promise<BrowserToolResponse<{ dataUrl: string }>> {
+  const tabId = typeof payload.tabId === 'number' ? payload.tabId : undefined
+  let tab: chrome.tabs.Tab
+  try {
+    tab = await resolveTab(tabId)
+  } catch (error) {
+    return fail('execution_failed', `无法确定目标标签页：${describeError(error)}`)
+  }
+  if (tab.id === undefined) return fail('execution_failed', '无法确定目标标签页')
+  if (!tab.active) return fail('execution_failed', '目标标签页不在前台，请切回后再截图')
+  if (isRestrictedUrl(tab.url ?? '')) {
+    return fail('unsupported_page', '当前页面不支持截图，请切换到普通网页')
+  }
+
+  try {
+    const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' })
+    return { ok: true, data: { dataUrl } }
+  } catch (error) {
+    return fail('execution_failed', `截图失败：${describeError(error)}`)
+  }
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {

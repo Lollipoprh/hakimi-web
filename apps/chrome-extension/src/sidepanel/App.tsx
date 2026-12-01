@@ -37,6 +37,7 @@ import { MAX_IMAGES_PER_MESSAGE, type MessageImage } from '../shared/message-ima
 import {
   ImagePipelineError,
   prepareImageFile,
+  prepareRegionScreenshot,
   remainingImageSlots,
   type PreparedImage,
 } from '../shared/image-pipeline'
@@ -156,7 +157,7 @@ import {
   unbindFile,
   type BoundFileMeta,
 } from '../shared/file-handle-store'
-import { MESSAGE_TYPES } from '../shared/index'
+import { MESSAGE_TYPES, type RegionRect, type RegionSelectionResult } from '../shared/index'
 import {
   PENDING_TRANSLATE_REQUEST_KEY,
   buildTranslatePageTask,
@@ -320,6 +321,10 @@ export default function App() {
   const [input, setInput] = useState('')
   // 输入区草稿图片：发送后清空，未发送前可逐张移除
   const [draftImages, setDraftImages] = useState<DraftImage[]>([])
+  const [previewDraftImage, setPreviewDraftImage] = useState<DraftImage | null>(null)
+  // 区域截图的一次性会话 id：Content Script 广播结果时据此过滤过期消息
+  const regionRequestRef = useRef<string | null>(null)
+  const regionTimeoutRef = useRef<number | null>(null)
   const [generating, setGenerating] = useState(false)
   // `/` 指令补全：Esc 关闭后保持关闭，直到输入再次变化
   const [slashMenuDismissed, setSlashMenuDismissed] = useState(false)
@@ -1012,7 +1017,6 @@ export default function App() {
 
       if (added.length === 0) return
       setDraftImages((prev) => [...prev, ...added].slice(0, MAX_IMAGES_PER_MESSAGE))
-      setBanner(t('sidepanel.imageAttached', { count: added.length }))
     },
     [activeSessionId, draftImages.length, t],
   )
@@ -1065,6 +1069,92 @@ export default function App() {
   const handleRemoveDraftImage = useCallback((key: string) => {
     setDraftImages((prev) => prev.filter((image) => image.key !== key))
   }, [])
+
+  // 草稿清空（发送、切会话）后同步关闭预览
+  useEffect(() => {
+    if (draftImages.length === 0) setPreviewDraftImage(null)
+  }, [draftImages.length])
+
+  const clearRegionRequest = useCallback(() => {
+    regionRequestRef.current = null
+    if (regionTimeoutRef.current !== null) {
+      window.clearTimeout(regionTimeoutRef.current)
+      regionTimeoutRef.current = null
+    }
+  }, [])
+
+  // 选区确认后：请求后台截当前可见区域，再按视口矩形裁剪
+  const applyRegionCapture = useCallback(
+    async (rect: RegionRect, dpr: number) => {
+      if (remainingImageSlots(draftImages.length) <= 0) {
+        setBanner(t('sidepanel.imageLimit', { count: MAX_IMAGES_PER_MESSAGE }))
+        return
+      }
+      try {
+        const response = (await chrome.runtime.sendMessage({
+          type: MESSAGE_TYPES.CAPTURE_VISIBLE_TAB,
+          payload: {},
+        })) as
+          | { ok?: boolean; data?: { dataUrl?: string }; error?: { message?: string } }
+          | undefined
+        if (!response || response.ok !== true || !response.data?.dataUrl) {
+          setBanner(response?.error?.message || t('sidepanel.regionCaptureFailed'))
+          return
+        }
+        const prepared = await prepareRegionScreenshot(response.data.dataUrl, rect, dpr, {
+          name: `screenshot-${Date.now()}.png`,
+          source: 'page',
+        })
+        setDraftImages((prev) =>
+          prev.length >= MAX_IMAGES_PER_MESSAGE
+            ? prev
+            : [...prev, { key: crypto.randomUUID(), prepared }],
+        )
+      } catch (error) {
+        console.warn('[image] 区域截图处理失败', error)
+        setBanner(t('sidepanel.regionCaptureFailed'))
+      }
+    },
+    [draftImages.length, t],
+  )
+
+  const startRegionScreenshot = useCallback(async () => {
+    if (!activeSessionId || generating) return
+    if (remainingImageSlots(draftImages.length) <= 0) {
+      setBanner(t('sidepanel.imageLimit', { count: MAX_IMAGES_PER_MESSAGE }))
+      return
+    }
+
+    const requestId = crypto.randomUUID()
+    regionRequestRef.current = requestId
+    if (regionTimeoutRef.current !== null) window.clearTimeout(regionTimeoutRef.current)
+    regionTimeoutRef.current = window.setTimeout(() => {
+      if (regionRequestRef.current !== requestId) return
+      regionRequestRef.current = null
+      setBanner(t('sidepanel.regionTimeout'))
+    }, 60_000)
+
+    try {
+      const response = (await chrome.runtime.sendMessage({
+        type: MESSAGE_TYPES.START_REGION_SELECTION,
+        payload: {
+          requestId,
+          hint: t('sidepanel.regionHint'),
+        },
+      })) as { ok?: boolean; error?: { message?: string } } | undefined
+      if (!response || response.ok !== true) {
+        clearRegionRequest()
+        setBanner(response?.error?.message || t('sidepanel.regionStartFailed'))
+        return
+      }
+      setBanner(t('sidepanel.regionReady'))
+    } catch (error) {
+      console.warn('[image] 启动区域截图失败', error)
+      clearRegionRequest()
+      setBanner(t('sidepanel.regionStartFailed'))
+    }
+  }, [activeSessionId, clearRegionRequest, draftImages.length, generating, t])
+
 
   // 解绑当前会话中的文件
   const handleUnbindFile = useCallback(
@@ -2073,6 +2163,25 @@ export default function App() {
     return () => chrome.runtime.onMessage.removeListener(listener)
   }, [enqueueTranslateRequest])
 
+  // 区域截图：Content Script 选完区域后广播结果，Side Panel 负责截取与裁剪
+  useEffect(() => {
+    const listener = (message: unknown): void => {
+      if (typeof message !== 'object' || message === null) return
+      const record = message as { type?: unknown; payload?: unknown }
+      if (record.type !== MESSAGE_TYPES.REGION_SELECTION_RESULT) return
+      if (!isRegionSelectionResult(record.payload)) return
+      if (record.payload.requestId !== regionRequestRef.current) return
+      clearRegionRequest()
+      setBanner(null)
+      if (record.payload.cancelled) return
+      if (record.payload.rect && typeof record.payload.dpr === 'number') {
+        void applyRegionCapture(record.payload.rect, record.payload.dpr)
+      }
+    }
+    chrome.runtime.onMessage.addListener(listener)
+    return () => chrome.runtime.onMessage.removeListener(listener)
+  }, [applyRegionCapture, clearRegionRequest])
+
   // 刚打开的 Side Panel：初始化完成后从 session storage 取一次待处理请求
   const pendingTranslateConsumedRef = useRef(false)
   useEffect(() => {
@@ -2825,18 +2934,34 @@ export default function App() {
                       key={image.key}
                       style={{ position: 'relative', width: 52, height: 52, flex: 'none' }}
                     >
-                      <img
-                        src={image.prepared.thumbnail}
-                        alt={image.prepared.name}
-                        title={`${image.prepared.name} · ${image.prepared.width}×${image.prepared.height}`}
+                      <button
+                        type="button"
+                        aria-label={t('message.openImage')}
+                        onClick={() => setPreviewDraftImage(image)}
                         style={{
+                          display: 'block',
                           width: 52,
                           height: 52,
-                          objectFit: 'cover',
+                          padding: 0,
+                          border: 'none',
                           borderRadius: radius.sm,
-                          border: `1px solid ${color.border}`,
+                          overflow: 'hidden',
+                          background: color.surfaceMuted,
+                          cursor: 'zoom-in',
                         }}
-                      />
+                      >
+                        <img
+                          src={image.prepared.thumbnail}
+                          alt={image.prepared.name}
+                          title={`${image.prepared.name} · ${image.prepared.width}×${image.prepared.height}`}
+                          style={{
+                            display: 'block',
+                            width: '100%',
+                            height: '100%',
+                            objectFit: 'cover',
+                          }}
+                        />
+                      </button>
                       <button
                         type="button"
                         aria-label={t('sidepanel.removeImage')}
@@ -2845,6 +2970,7 @@ export default function App() {
                           position: 'absolute',
                           top: -5,
                           right: -5,
+                          zIndex: 1,
                           width: 16,
                           height: 16,
                           padding: 0,
@@ -2870,6 +2996,28 @@ export default function App() {
                   </span>
                 </div>
               )}
+              <Dialog
+                open={previewDraftImage !== null}
+                title={previewDraftImage?.prepared.name ?? ''}
+                closeLabel={t('common.close')}
+                onClose={() => setPreviewDraftImage(null)}
+                width={560}
+              >
+                {previewDraftImage && (
+                  <img
+                    src={previewDraftImage.prepared.dataUrl}
+                    alt={previewDraftImage.prepared.name}
+                    style={{
+                      display: 'block',
+                      maxWidth: '100%',
+                      maxHeight: '70vh',
+                      margin: '0 auto',
+                      objectFit: 'contain',
+                      borderRadius: radius.md,
+                    }}
+                  />
+                )}
+              </Dialog>
               <TextArea
                 ref={composerRef}
                 value={input}
@@ -2993,6 +3141,15 @@ export default function App() {
                   </Button>
                 ) : (
                   <>
+                    <IconButton
+                      icon="scissors"
+                      label={t('sidepanel.captureRegion')}
+                      size="sm"
+                      variant="text"
+                      disabled={!activeSessionId || generating}
+                      onClick={() => void startRegionScreenshot()}
+                      style={{ flex: 'none' }}
+                    />
                     <Dropdown
                       label={<Icon name="paperclip" size={14} />}
                       triggerLabel={t('sidepanel.addFile')}
@@ -3010,6 +3167,14 @@ export default function App() {
                             onSelect={() => {
                               close()
                               void handleAddImages()
+                            }}
+                          />
+                          <MenuItem
+                            icon="scissors"
+                            label={t('sidepanel.captureRegion')}
+                            onSelect={() => {
+                              close()
+                              void startRegionScreenshot()
                             }}
                           />
                           <MenuItem
@@ -3355,6 +3520,23 @@ function hostFromUrl(url?: string): string | null {
 /** 运行块/任务记录共用的消息锚点 id */
 function runAnchorId(taskId: string): string {
   return `run-${taskId}`
+}
+
+function isRegionSelectionResult(value: unknown): value is RegionSelectionResult {
+  if (!value || typeof value !== 'object') return false
+  const record = value as Record<string, unknown>
+  if (typeof record.requestId !== 'string' || typeof record.cancelled !== 'boolean') return false
+  if (record.cancelled) return true
+  const rect = record.rect
+  if (!rect || typeof rect !== 'object') return false
+  const candidate = rect as Record<string, unknown>
+  return (
+    ['x', 'y', 'width', 'height'].every(
+      (key) => typeof candidate[key] === 'number' && Number.isFinite(candidate[key]),
+    ) &&
+    typeof record.dpr === 'number' &&
+    record.dpr > 0
+  )
 }
 
 function toUiMessage(record: SessionMessageRecord): UiMessage {

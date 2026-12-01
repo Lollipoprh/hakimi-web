@@ -4,7 +4,7 @@
 
 | Module | Files | Lines | Workspace dependencies |
 | --- | ---: | ---: | --- |
-| apps/chrome-extension | 80 | 20512 | `agent-core`, `browser-tools`, `llm-client` |
+| apps/chrome-extension | 81 | 21118 | `agent-core`, `browser-tools`, `llm-client` |
 | packages/agent-core | 6 | 1124 | `llm-client` |
 | packages/browser-tools | 3 | 856 | `agent-core` |
 | packages/llm-client | 7 | 998 | - |
@@ -20,12 +20,12 @@
 
 | Path | Lines |
 | --- | ---: |
-| apps/chrome-extension/src/sidepanel/App.tsx | 3428 |
-| apps/chrome-extension/src/content/index.ts | 1558 |
+| apps/chrome-extension/src/sidepanel/App.tsx | 3610 |
+| apps/chrome-extension/src/content/index.ts | 1573 |
 | apps/chrome-extension/src/options/App.tsx | 1079 |
 | apps/chrome-extension/src/sidepanel/office-write-tools.ts | 912 |
-| apps/chrome-extension/src/shared/i18n.ts | 809 |
-| apps/chrome-extension/src/background/index.ts | 808 |
+| apps/chrome-extension/src/background/index.ts | 894 |
+| apps/chrome-extension/src/shared/i18n.ts | 819 |
 | apps/chrome-extension/src/sidepanel/file-tools.ts | 797 |
 | packages/agent-core/src/loop.ts | 743 |
 | packages/browser-tools/src/tools.ts | 581 |

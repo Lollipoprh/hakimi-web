@@ -15,6 +15,7 @@ import {
   normalizeImageMime,
   type ImageSource,
 } from './message-image'
+import type { RegionRect } from './index'
 
 export type ImagePipelineErrorCode = 'unsupported' | 'too_large' | 'decode_failed'
 
@@ -260,4 +261,55 @@ export async function prepareImageDataUrl(
     throw new ImagePipelineError('decode_failed', '图片解码失败')
   }
   return prepareBitmap(bitmap, options.name ?? 'image', mime, options.source ?? 'generated')
+}
+
+/**
+ * 裁剪可见区域截图：rect 是 Content Script 量到的视口 CSS 像素，
+ * 截图本身是物理像素，按 devicePixelRatio 换算后再走统一的归一化管线。
+ */
+export async function prepareRegionScreenshot(
+  dataUrl: string,
+  rect: RegionRect,
+  dpr: number,
+  options: DataUrlImageOptions = {},
+): Promise<PreparedImage> {
+  const mime = mimeFromDataUrl(dataUrl) || 'image/png'
+  if (!isSupportedImageMime(mime)) {
+    throw new ImagePipelineError('unsupported', `不支持的截图格式：${mime}`)
+  }
+
+  let blob: Blob
+  try {
+    blob = dataUrlToBlob(dataUrl, mime)
+  } catch {
+    throw new ImagePipelineError('decode_failed', '读取截图数据失败')
+  }
+
+  let bitmap: ImageBitmap
+  try {
+    bitmap = await loadBitmap(blob)
+  } catch {
+    throw new ImagePipelineError('decode_failed', '截图解码失败')
+  }
+
+  const scale = Number.isFinite(dpr) && dpr > 0 ? dpr : 1
+  const sx = Math.max(0, Math.round(rect.x * scale))
+  const sy = Math.max(0, Math.round(rect.y * scale))
+  const sw = Math.min(bitmap.width - sx, Math.round(rect.width * scale))
+  const sh = Math.min(bitmap.height - sy, Math.round(rect.height * scale))
+  if (sx >= bitmap.width || sy >= bitmap.height || sw < 1 || sh < 1) {
+    throw new ImagePipelineError('decode_failed', '截图区域超出画面')
+  }
+
+  const draw = createDrawCanvas(sw, sh)
+  draw.context.drawImage(bitmap, sx, sy, sw, sh, 0, 0, sw, sh)
+  const cropped = await canvasToBlob(draw, 'image/png')
+  const croppedBitmap = await loadBitmap(cropped)
+
+  return prepareBitmap(
+    croppedBitmap,
+    options.name ?? `screenshot-${Date.now()}`,
+    'image/png',
+    options.source ?? 'page',
+  )
 }
