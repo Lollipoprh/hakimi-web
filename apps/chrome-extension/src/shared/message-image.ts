@@ -89,6 +89,18 @@ export function imagePlaceholder(image: { name: string }): string {
   return `[${image.name}]`
 }
 
+/**
+ * 模型上下文里的图片引用。
+ * stored 图片附带媒体仓 id，让工具（如 generate_image 的 reference_images）
+ * 能按 id 取回原图；远程图片只给链接。
+ */
+export function imageReference(image: MessageImage): string {
+  if (image.kind === 'stored') {
+    return image.id ? `[${image.name} #${image.id}]` : imagePlaceholder(image)
+  }
+  return image.kind === 'remote' ? `[${image.alt || image.url}]` : imagePlaceholder(image)
+}
+
 /** 把一条消息里的图片全部转成文字占位（用于模型请求窗口） */
 export function imagePlaceholders(images?: MessageImage[]): string {
   if (!images || images.length === 0) return ''

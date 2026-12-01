@@ -7,7 +7,7 @@ import type { AgentMediaItem } from 'agent-core'
 import type { ChatContentPart } from 'llm-client'
 import {
   MAX_IMAGES_PER_MESSAGE,
-  imagePlaceholder,
+  imageReference,
   type MessageImage,
 } from '../shared/message-image'
 import { mergeQuoteIntoText, type SelectionQuote } from '../shared/selection'
@@ -47,7 +47,7 @@ async function buildContent(
 
   for (const image of images) {
     if (used >= budget) {
-      placeholders.push(image.kind === 'remote' ? `[${image.alt || image.url}]` : imagePlaceholder(image))
+      placeholders.push(imageReference(image))
       continue
     }
 
@@ -58,13 +58,13 @@ async function buildContent(
     }
 
     if (image.kind === 'missing') {
-      placeholders.push(imagePlaceholder(image))
+      placeholders.push(imageReference(image))
       continue
     }
 
     const dataUrl = await loadImageDataUrl(image.id)
     if (!dataUrl) {
-      placeholders.push(imagePlaceholder(image))
+      placeholders.push(imageReference(image))
       continue
     }
     parts.push({ type: 'image_url', image_url: { url: dataUrl } })
@@ -128,9 +128,7 @@ export async function buildHistoryMessages(
     }
 
     const placeholders = (message.images ?? [])
-      .map((image) =>
-        image.kind === 'remote' ? `[${image.alt || image.url}]` : imagePlaceholder(image),
-      )
+      .map((image) => imageReference(image))
       .join(' ')
     const content = placeholders
       ? `${text ? `${text}\n` : ''}${placeholders}`

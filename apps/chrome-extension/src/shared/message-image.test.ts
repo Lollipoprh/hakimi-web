@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   deriveImageName,
   imagePlaceholders,
+  imageReference,
   isRenderableImageUrl,
   isSupportedImageMime,
   mimeFromDataUrl,
@@ -40,5 +41,28 @@ describe('message-image', () => {
         { kind: 'remote', url: 'https://example.com/b.png' },
       ]),
     ).toBe('[架构图.png] [https://example.com/b.png]')
+  })
+
+  it('模型上下文里的图片引用带上媒体 id，供工具取回原图', () => {
+    expect(
+      imageReference({
+        kind: 'stored',
+        id: 'media-lx3k9-ab12cd',
+        name: 'generate_image.png',
+        mime: 'image/png',
+        thumbnail: 'data:image/png;base64,AAAA',
+        source: 'tool',
+      }),
+    ).toBe('[generate_image.png #media-lx3k9-ab12cd]')
+    expect(
+      imageReference({
+        kind: 'stored',
+        id: '',
+        name: 'inline.png',
+        mime: 'image/png',
+        thumbnail: '',
+        source: 'upload',
+      }),
+    ).toBe('[inline.png]')
   })
 })

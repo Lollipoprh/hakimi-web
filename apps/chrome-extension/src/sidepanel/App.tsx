@@ -1947,7 +1947,7 @@ export default function App() {
             genTarget !== null &&
             genTarget.model.supportsImageGeneration
           if (generateImageReady && genTarget) {
-            generateImageTool = createGenerateImageTool(genTarget)
+            generateImageTool = createGenerateImageTool(genTarget, { sessionId })
           }
 
           if (!mainHasVision && imageBridge && imageBridge.model.supportsVision) {

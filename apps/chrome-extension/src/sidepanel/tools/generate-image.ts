@@ -2,10 +2,10 @@ import {
   createChatCompletion,
   parseEndpoint,
   type ChatContentPart,
-  type ChatMessage,
   type ChatRequest,
 } from 'llm-client'
 import type { AgentTool, ToolResult } from 'agent-core'
+import { getSavedMedia, listSessionMedia } from '../../shared/media-store'
 import type { MultimodalTarget } from '../../shared/storage'
 
 interface GenerateImageArgs {
@@ -13,7 +13,56 @@ interface GenerateImageArgs {
   reference_images?: string[]
 }
 
+export interface GenerateImageOptions {
+  /** 会话 id：用于把对话里的图片占位符 id 解析回媒体仓里的原图 */
+  sessionId?: string
+}
+
 const MAX_REMOTE_GENERATED_IMAGES = 4
+const MAX_REFERENCE_IMAGES = 4
+/** 媒体仓 id：media-<时间戳>-<随机后缀> */
+const MEDIA_ID_PATTERN = /media-[a-z0-9]+-[a-z0-9]+/i
+
+/**
+ * 把 reference_images 的一项解析成 data URL：
+ * - 本轮 generate_image 返回的本地引用（gen-1）→ 直接从内存取；
+ * - data:image/... 直接使用；
+ * - 含 #media-... 的占位符、或裸 id → 从会话媒体仓取原图；
+ * - 文件名 / [文件名] → 在会话媒体里找同名图片，取最新一张。
+ */
+async function resolveReferenceImage(
+  reference: string,
+  sessionId: string | undefined,
+  localReferences: ReadonlyMap<string, string>,
+): Promise<{ dataUrl: string; label: string } | null> {
+  const value = reference.trim()
+  if (!value) return null
+  const local = localReferences.get(value)
+  if (local) return { dataUrl: local, label: value }
+  if (value.startsWith('data:image/')) return { dataUrl: value, label: 'data URL' }
+  if (!sessionId) return null
+
+  const id = MEDIA_ID_PATTERN.exec(value)?.[0].toLowerCase()
+  if (id) {
+    const record = await getSavedMedia(id)
+    if (record && record.kind === 'image' && record.sessionId === sessionId) {
+      return { dataUrl: record.dataUrl, label: record.name ?? id }
+    }
+    return null
+  }
+
+  // 兼容模型只回传占位符文本或文件名：同名图片取最新一张
+  const name = value.replace(/^\[/, '').replace(/\]$/, '').trim()
+  if (!name) return null
+  const records = (await listSessionMedia(sessionId)).filter((item) => item.kind === 'image')
+  for (let index = records.length - 1; index >= 0; index -= 1) {
+    const record = records[index]
+    if (record.name === name || record.label === name) {
+      return { dataUrl: record.dataUrl, label: record.name ?? name }
+    }
+  }
+  return null
+}
 
 /** 从模型回复里收集 https 图片链接：image_url 分片 + markdown / HTML / 裸链接 */
 function collectRemoteImageUrls(
@@ -48,15 +97,22 @@ function collectRemoteImageUrls(
  * 仅当主模型不支持自然返回图片（supportsImageGeneration !== true）且
  * 多模态面板已配置 imageGeneration 模型时才注册（见 sidepanel/App.tsx 工具注册条件）。
  */
-export function createGenerateImageTool(target: MultimodalTarget): AgentTool {
+export function createGenerateImageTool(
+  target: MultimodalTarget,
+  options: GenerateImageOptions = {},
+): AgentTool {
   const { provider, model } = target
   // baseUrl 可能是根地址、带版本地址或完整 /chat/completions 地址，统一走 parseEndpoint
   const parsed = parseEndpoint(provider.baseUrl)
+  // 本轮生成的图片：模型还没拿到媒体仓 id 前，可以用 gen-N 引用同一轮刚生成的图
+  const localReferences = new Map<string, string>()
+  let localSequence = 0
 
   return {
     name: 'generate_image',
     description:
       'Generate images from a text prompt. Use when the user asks to create, draw, design, or produce an image. ' +
+      'To edit, restyle or vary an image, pass its reference through reference_images: use the referenceIds returned by an earlier generate_image call in this turn (e.g. "gen-1"), or for an image from an earlier turn the "#media-..." token in its placeholder. ' +
       'The images will be shown inline in the conversation. ' +
       'Do NOT use this tool for questions about existing images — use the model\'s native image understanding instead.',
     parameters: {
@@ -71,7 +127,8 @@ export function createGenerateImageTool(target: MultimodalTarget): AgentTool {
           type: 'array',
           items: { type: 'string' },
           description:
-            'Optional. Data URLs of previously uploaded or generated images to use as reference/style. ' +
+            'Optional. Images to edit or use as reference/style. Each item is either a referenceId returned earlier in this turn (e.g. "gen-1"), ' +
+            'a media id from an image placeholder in the conversation (the token after "#", e.g. "media-lx3k9-ab12cd"), or a data URL. ' +
             'Only include when the user explicitly references prior images.',
         },
       },
@@ -115,17 +172,30 @@ export function createGenerateImageTool(target: MultimodalTarget): AgentTool {
           }
         }
 
-        // 构造请求消息：先放 reference_images（如果有），再放 prompt 文本
+        // 构造请求消息：先放参考图（解析自媒体仓），再放 prompt 文本
         const content: ChatContentPart[] = []
+        const unresolved: string[] = []
 
-        // reference_images 是 data URL（暂不支持 attachment id，等 attachment-store 接入）
         if (Array.isArray(reference_images) && reference_images.length > 0) {
-          for (const ref of reference_images) {
-            if (typeof ref === 'string' && ref.startsWith('data:')) {
-              content.push({ type: 'image_url', image_url: { url: ref } })
-            }
+          for (const ref of reference_images.slice(0, MAX_REFERENCE_IMAGES)) {
+            if (typeof ref !== 'string' || ref.trim().length === 0) continue
+            const resolved = await resolveReferenceImage(ref, options.sessionId, localReferences)
+            if (resolved) content.push({ type: 'image_url', image_url: { url: resolved.dataUrl } })
+            else unresolved.push(ref.trim())
           }
         }
+
+        if (unresolved.length > 0) {
+          return {
+            ok: false,
+            code: 'invalid_args',
+            message:
+              `参考图找不到原图：${unresolved.join('、')}。` +
+              '请传入同一轮 generate_image 返回的 referenceId（如 gen-1），或对话里图片占位符的 id（占位符形如 [文件名 #media-…]，取 # 后面的值），' +
+              '或重新上传图片；超过会话图片保存上限的图片会被清理。',
+          }
+        }
+
         content.push({ type: 'text', text: prompt.trim() })
 
         const request: ChatRequest = {
@@ -179,6 +249,12 @@ export function createGenerateImageTool(target: MultimodalTarget): AgentTool {
         }
 
         const images = dataUrls.length + remoteImageUrls.length
+        // 本轮生成图的本地引用：模型可在同一轮下一次 generate_image 里传 gen-N 修改原图
+        const referenceIds = dataUrls.map((dataUrl) => {
+          const reference = `gen-${(localSequence += 1)}`
+          localReferences.set(reference, dataUrl)
+          return reference
+        })
         return {
           ok: true,
           message: `已生成 ${images} 张图片，来自 ${provider.name} · ${model.id}。`,
@@ -191,6 +267,8 @@ export function createGenerateImageTool(target: MultimodalTarget): AgentTool {
             ...(dataUrls.length > 0 ? { imageParts: dataUrls, mediaMode: 'persist' } : {}),
             // 远程链接由 Agent Loop 透传到界面直接渲染，不下载、不落库
             ...(remoteImageUrls.length > 0 ? { remoteImageUrls } : {}),
+            // 同一轮内修改原图时用这些引用，无需等媒体仓落库
+            ...(referenceIds.length > 0 ? { referenceIds } : {}),
           },
         }
       } catch (error) {
