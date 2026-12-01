@@ -318,6 +318,10 @@ const zh = {
   'history.summary': '共 {count} 个任务，点击查看工具调用明细',
   'history.sessionLabel': '会话：{title}',
   'history.refresh': '刷新',
+  'history.autoExpand': '宽栏自动展开',
+  'history.autoExpandTip': '侧边栏足够宽时常驻显示任务记录面板；关闭后仍可用右侧拉手手动打开。',
+  'history.autoExpandActive': '已生效',
+  'history.autoExpandPending': '拉宽后生效',
   'history.locate': '定位',
   'history.empty': '当前会话还没有任务记录。发送任务后，工具调用步骤会显示在这里。',
   'history.readingSteps': '读取步骤…',
@@ -737,6 +741,11 @@ const en: Record<MessageKey, string> = {
   'history.summary': '{count} tasks — click one to see its tool calls',
   'history.sessionLabel': 'Session: {title}',
   'history.refresh': 'Refresh',
+  'history.autoExpand': 'Auto expand when wide',
+  'history.autoExpandTip':
+    'Keep task records docked on the right once the side panel is wide enough. When off, open them with the pull tab on the right edge.',
+  'history.autoExpandActive': 'Active',
+  'history.autoExpandPending': 'Needs a wider panel',
   'history.locate': 'Locate',
   'history.empty':
     'No task records in this session yet. Tool-call steps appear here after you send a task.',

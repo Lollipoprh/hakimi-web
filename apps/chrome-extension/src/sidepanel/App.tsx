@@ -98,8 +98,10 @@ import {
   MEDIA_RECOGNITION_KINDS_KEY,
   PROVIDERS_STORAGE_KEY,
   UNSAFE_SKIP_CONFIRM_KEY,
+  HISTORY_AUTO_EXPAND_KEY,
   loadAgentLimits,
   loadDefaultProvider,
+  loadHistoryAutoExpand,
   loadMediaRecognitionKinds,
   loadMultimodalProviderRefs,
   loadProviders,
@@ -107,6 +109,7 @@ import {
   resolveImageGenerationTarget,
   resolveInitialModel,
   resolveMultimodalTarget,
+  saveHistoryAutoExpand,
   saveLastModel,
   saveMediaRecognitionKinds,
   saveSkipConfirm,
@@ -349,6 +352,8 @@ export default function App() {
     useState<AgentCheckpointRecord | null>(null)
   // 是否全局跳过副作用动作的用户确认（风险自担）
   const [skipConfirm, setSkipConfirm] = useState(false)
+  // 宽栏时任务记录面板是否自动常驻；默认 true，从 storage 读取
+  const [historyAutoExpand, setHistoryAutoExpand] = useState(true)
   // 「自动识别媒体」勾选的类型：默认全关，勾选后才允许主模型主动读取
   const [mediaRecognitionKinds, setMediaRecognitionKinds] = useState<MediaRecognitionKind[]>([])
   // 应用级 Agent 限额；Side Panel 启动时从 chrome.storage.local 读取，实时响应设置页改动
@@ -401,15 +406,29 @@ export default function App() {
     return () => observer.disconnect()
   }, [])
   const wide = contentWidth >= WIDE_BREAKPOINT
+  // 任务记录面板的「自动常驻」门控：宽栏 + 开关开启才常驻右列
+  const asideAlwaysVisible = wide && historyAutoExpand
   // 右列占比约 36%，并限制在 280–340px，避免窄宽下挤掉对话
-  const asideWidth = wide
+  const asideWidth = asideAlwaysVisible
     ? Math.min(340, Math.max(280, Math.round(contentWidth * 0.36)))
     : 0
 
-  // 变宽时任务记录已经常驻可见，把滑出层的状态收回对话，缩窄后不会停在历史上
+  // 变成常驻模式时把滑出层的状态收回对话，缩窄或关掉门控后不会停在历史上。
+  // 关掉门控时任务记录随右列一起滑走（这正是「不自动展开」的预期结果），
+  // 需要再打开就在对话右侧的「任务记录」拉手上点一下。
   useEffect(() => {
-    if (wide) setView('chat')
-  }, [wide])
+    if (asideAlwaysVisible) setView('chat')
+  }, [asideAlwaysVisible])
+  // 自动展开开关变化时写回 storage，让设置页和其他 Side Panel 实例同步。
+  // 首帧还是默认值 true，必须跳过：否则会把已保存的 false 覆盖回 true。
+  const historyAutoExpandReadyRef = useRef(false)
+  useEffect(() => {
+    if (!historyAutoExpandReadyRef.current) {
+      historyAutoExpandReadyRef.current = true
+      return
+    }
+    void saveHistoryAutoExpand(historyAutoExpand)
+  }, [historyAutoExpand])
   // 文件管理：当前会话绑定的本地文件列表
   const [boundFiles, setBoundFiles] = useState<BoundFileMeta[]>([])
   // 当前会话累计 token 用量，用于标题栏下方的用量条
@@ -490,13 +509,15 @@ export default function App() {
   useEffect(() => {
     void (async () => {
       try {
-        const [initial, checkpoint, skip, limits, mediaKinds] = await Promise.all([
-          ensureSessions(),
-          loadAgentCheckpoint(),
-          loadSkipConfirm(),
-          loadAgentLimits(),
-          loadMediaRecognitionKinds(),
-        ])
+        const [initial, checkpoint, skip, limits, mediaKinds, autoExpand] =
+          await Promise.all([
+            ensureSessions(),
+            loadAgentCheckpoint(),
+            loadSkipConfirm(),
+            loadAgentLimits(),
+            loadMediaRecognitionKinds(),
+            loadHistoryAutoExpand(),
+          ])
         const [stored, files] = await Promise.all([
           loadSessionMessages(initial.activeSessionId),
           listBoundFiles(initial.activeSessionId),
@@ -516,6 +537,7 @@ export default function App() {
         void refreshSessionTasks(initial.activeSessionId)
         if (checkpoint) setInterruptedCheckpoint(checkpoint)
         setSkipConfirm(skip)
+        setHistoryAutoExpand(autoExpand)
         setMediaRecognitionKinds(mediaKinds)
         setAgentLimits(limits)
       } catch (error) {
@@ -537,6 +559,11 @@ export default function App() {
       }
       if (UNSAFE_SKIP_CONFIRM_KEY in changes) {
         setSkipConfirm(changes[UNSAFE_SKIP_CONFIRM_KEY].newValue === true)
+      }
+      if (HISTORY_AUTO_EXPAND_KEY in changes) {
+        // 设置页或 TaskHistory 内部 toggle 触发：直接用 newValue，缺失时回退 true
+        const next = changes[HISTORY_AUTO_EXPAND_KEY].newValue
+        setHistoryAutoExpand(next !== false)
       }
       if (MEDIA_RECOGNITION_KINDS_KEY in changes) {
         void loadMediaRecognitionKinds().then(setMediaRecognitionKinds).catch(() => {})
@@ -2557,17 +2584,17 @@ export default function App() {
           onDragLeave={handleFileDragLeave}
           onDrop={handleFileDrop}
           // 滑出屏幕后不能再接收焦点，否则焦点会把容器滚走
-          inert={!wide && view === 'history'}
+          inert={!asideAlwaysVisible && view === 'history'}
           style={{
             position: 'absolute',
             top: 0,
             left: 0,
             bottom: 0,
-            right: wide ? asideWidth : 0,
+            right: asideAlwaysVisible ? asideWidth : 0,
             display: 'flex',
             flexDirection: 'column',
             background: color.surface,
-            transform: !wide && view === 'history' ? 'translateX(-100%)' : 'translateX(0)',
+            transform: !asideAlwaysVisible && view === 'history' ? 'translateX(-100%)' : 'translateX(0)',
             transition: 'transform 240ms ease',
           }}
         >
@@ -2715,8 +2742,8 @@ export default function App() {
               )}
               <div ref={bottomRef} />
             </main>
-            {/* 宽栏下任务记录已在右列常驻，侧拉按钮不再需要 */}
-            {!wide && (
+            {/* 任务记录面板常驻时侧拉按钮不再需要 */}
+            {!asideAlwaysVisible && (
               <PullTab
                 label={t('sidepanel.tasks')}
                 disabled={!activeSessionId}
@@ -3330,20 +3357,20 @@ export default function App() {
           )}
         </div>
 
-        {/* 任务记录：窄栏时点击侧拉按钮从右侧滑入；宽栏时固定在右列常驻 */}
+        {/* 任务记录：非常驻模式时点击侧拉按钮从右侧滑入；常驻时固定在右列 */}
         <aside
           // 滑到屏外时不参与焦点顺序与命中测试
-          inert={!wide && view !== 'history'}
+          inert={!asideAlwaysVisible && view !== 'history'}
           style={{
             position: 'absolute',
             top: 0,
             bottom: 0,
-            ...(wide ? { right: 0, width: asideWidth } : { left: 0, right: 0 }),
+            ...(asideAlwaysVisible ? { right: 0, width: asideWidth } : { left: 0, right: 0 }),
             display: 'flex',
             flexDirection: 'column',
             background: color.surface,
-            borderLeft: wide ? `1px solid ${color.border}` : 'none',
-            transform: wide || view === 'history' ? 'translateX(0)' : 'translateX(100%)',
+            borderLeft: asideAlwaysVisible ? `1px solid ${color.border}` : 'none',
+            transform: asideAlwaysVisible || view === 'history' ? 'translateX(0)' : 'translateX(100%)',
             transition: 'transform 240ms ease',
           }}
         >
@@ -3354,7 +3381,7 @@ export default function App() {
                 flex: 1,
                 overflowY: 'auto',
                 overflowX: 'clip',
-                padding: wide ? '12px 14px' : '12px 32px 12px 14px',
+                padding: asideAlwaysVisible ? '12px 14px' : '12px 32px 12px 14px',
               }}
             >
               {activeSessionId ? (
@@ -3365,6 +3392,9 @@ export default function App() {
                     sessionTitle={activeSession?.title}
                     locatableTaskIds={locatableTaskIds}
                     onLocate={handleLocateRun}
+                    autoExpand={historyAutoExpand}
+                    autoExpandActive={asideAlwaysVisible}
+                    onAutoExpandChange={setHistoryAutoExpand}
                   />
                 </>
               ) : (
@@ -3373,7 +3403,7 @@ export default function App() {
                 </p>
               )}
             </main>
-            {!wide && (
+            {!asideAlwaysVisible && (
               <PullTab
                 label={t('sidepanel.backToChat')}
                 disabled={!activeSessionId}

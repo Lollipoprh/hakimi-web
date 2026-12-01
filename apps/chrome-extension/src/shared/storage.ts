@@ -35,6 +35,11 @@ export const AGENT_LIMITS_KEY = 'agentLimits'
  * 只是限制为「用户明确要求读取时才可以读」。
  */
 export const MEDIA_RECOGNITION_KINDS_KEY = 'mediaRecognitionKinds'
+/**
+ * 侧边栏宽度拉开到 WIDE_BREAKPOINT 以上时，任务记录面板是否自动常驻右列。
+ * 默认 true（保持现有行为）；设为 false 时宽栏也不自动展开，需手动侧拉。
+ */
+export const HISTORY_AUTO_EXPAND_KEY = 'historyAutoExpand'
 
 export type MediaRecognitionKind = 'image' | 'audio'
 
@@ -264,6 +269,19 @@ export async function saveMediaRecognitionKinds(
   await chrome.storage.local.set({
     [MEDIA_RECOGNITION_KINDS_KEY]: normalizeMediaRecognitionKinds(kinds),
   })
+}
+
+/** 读取任务记录面板自动常驻开关；默认 true（宽栏自动展开） */
+export async function loadHistoryAutoExpand(): Promise<boolean> {
+  const stored = await chrome.storage.local.get(HISTORY_AUTO_EXPAND_KEY)
+  // 未配置或非法值时默认 true，保持宽栏自动展开的现有行为
+  const raw = stored[HISTORY_AUTO_EXPAND_KEY]
+  return raw !== false
+}
+
+/** 写入任务记录面板自动常驻开关 */
+export async function saveHistoryAutoExpand(auto: boolean): Promise<void> {
+  await chrome.storage.local.set({ [HISTORY_AUTO_EXPAND_KEY]: auto })
 }
 
 function normalizeMediaRecognitionKinds(raw: readonly unknown[]): MediaRecognitionKind[] {

@@ -316,6 +316,37 @@ body {
   color: var(--wc-text);
 }
 
+/* ——————————————————————————— Toggle 开关 ———————————————————————————
+ * Toggle 的基础形态（checked / unchecked）完全由内联 style 决定，
+ * 因为轨道颜色和滑块位置都依赖于 React 的状态。
+ * 这里只补内联样式写不了的伪类交互态。 */
+
+.ui-toggle {
+  transition:
+    background-color 180ms cubic-bezier(0.32, 0.72, 0, 1),
+    border-color 180ms cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+.ui-toggle:not(:disabled):hover {
+  filter: brightness(var(--wc-hover-brightness));
+}
+
+.ui-toggle:not(:disabled):active {
+  transform: translateY(0.5px) scale(0.97);
+  transition-duration: 80ms;
+}
+
+/* 任务记录面板的宽栏常驻门控：整行是开关的点击区，补上悬浮 / 键盘聚焦反馈。
+ * 只有 :hover 这类伪类需要写在 CSS 里；底色仍来自内联样式。 */
+.ui-gate {
+  transition: background-color 120ms ease-out;
+}
+
+.ui-gate:hover,
+.ui-gate:focus-within {
+  background: var(--wc-surface-disabled);
+}
+
 /* 消息动作：悬浮或键盘聚焦到该行时出现，平时不抢占视觉与点击 */
 .msg-actions {
   opacity: 0;
