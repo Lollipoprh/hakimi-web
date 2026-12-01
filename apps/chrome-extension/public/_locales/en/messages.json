@@ -10,5 +10,9 @@
   "contextMenuTranslatePage": {
     "message": "Translate current page (WebChatHelper)",
     "description": "Context menu entry that translates the page in place"
+  },
+  "contextMenuAddSelection": {
+    "message": "Add to Web Chat Helper",
+    "description": "Context menu entry that inserts the selected text into the side panel composer"
   }
 }

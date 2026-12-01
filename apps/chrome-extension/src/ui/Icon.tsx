@@ -28,10 +28,14 @@ export type IconName =
   | 'arrow-up'
   | 'globe'
   | 'file'
+  | 'image'
+  | 'crop'
+  | 'scissors'
   | 'copy'
   | 'pencil'
   | 'paperclip'
   | 'refresh'
+  | 'undo'
   | 'alert'
   | 'check'
   | 'info'
@@ -79,6 +83,22 @@ const ICONS: Record<IconName, Shape[]> = {
     { t: 'rect', x: 2, y: 3, w: 20, h: 14, rx: 2 },
     { t: 'line', x1: 8, y1: 21, x2: 16, y2: 21 },
     { t: 'line', x1: 12, y1: 17, x2: 12, y2: 21 },
+  ],
+  image: [
+    { t: 'rect', x: 3, y: 3, w: 18, h: 18, rx: 2 },
+    { t: 'circle', cx: 8.5, cy: 8.5, r: 1.5 },
+    { t: 'path', d: 'm21 15-5-5L5 21' },
+  ],
+  crop: [
+    { t: 'path', d: 'M6 2v14a2 2 0 0 0 2 2h14' },
+    { t: 'path', d: 'M18 22V8a2 2 0 0 0-2-2H2' },
+  ],
+  scissors: [
+    { t: 'circle', cx: 6, cy: 6, r: 3 },
+    { t: 'circle', cx: 6, cy: 18, r: 3 },
+    { t: 'line', x1: 20, y1: 4, x2: 8.12, y2: 15.88 },
+    { t: 'line', x1: 14.47, y1: 14.48, x2: 20, y2: 20 },
+    { t: 'line', x1: 8.12, y1: 8.12, x2: 12, y2: 12 },
   ],
   sun: [
     { t: 'circle', cx: 12, cy: 12, r: 4 },
@@ -154,6 +174,10 @@ const ICONS: Record<IconName, Shape[]> = {
   refresh: [
     { t: 'path', d: 'M21 12a9 9 0 1 1-3-6.7L21 8' },
     { t: 'path', d: 'M21 3v5h-5' },
+  ],
+  undo: [
+    { t: 'path', d: 'M9 14 4 9l5-5' },
+    { t: 'path', d: 'M4 9h10.5a5.5 5.5 0 0 1 0 11H11' },
   ],
   alert: [
     {

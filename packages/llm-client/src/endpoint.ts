@@ -3,14 +3,18 @@
 //   https://api.example.com                    -> https://api.example.com/chat/completions
 //   https://api.example.com/v1                 -> https://api.example.com/v1/chat/completions
 //   https://api.example.com/v1/chat/completions -> 原样使用
+// 模型列表地址由同一个前缀推导：把 /chat/completions 换成 /models。
 // 注意：这里不硬编码任何厂商域名，所有地址都来自用户输入。
 
 const LOCAL_HOSTNAMES = new Set(['localhost', '127.0.0.1', '[::1]', '::1'])
 const CHAT_COMPLETIONS_PATH = '/chat/completions'
+const MODELS_PATH = '/models'
 
 export interface EndpointInfo {
   /** 归一化后的完整请求地址 */
   chatCompletionsUrl: string
+  /** 归一化后的模型列表地址，如 https://api.example.com/v1/models */
+  modelsUrl: string
   /** 站点来源，如 https://api.example.com */
   origin: string
   /** 用于 chrome.permissions 申请的匹配模式，如 https://api.example.com/* */
@@ -54,14 +58,15 @@ export function parseEndpoint(rawBaseUrl: string): EndpointParseResult {
   }
 
   const trimmedPath = url.pathname.replace(/\/+$/, '')
-  const finalPath = trimmedPath.endsWith(CHAT_COMPLETIONS_PATH)
-    ? trimmedPath
-    : `${trimmedPath}${CHAT_COMPLETIONS_PATH}`
+  const isChatPath = trimmedPath.endsWith(CHAT_COMPLETIONS_PATH)
+  const basePath = isChatPath ? trimmedPath.slice(0, -CHAT_COMPLETIONS_PATH.length) : trimmedPath
+  const finalPath = isChatPath ? trimmedPath : `${basePath}${CHAT_COMPLETIONS_PATH}`
 
   return {
     ok: true,
     endpoint: {
       chatCompletionsUrl: `${url.origin}${finalPath}`,
+      modelsUrl: `${url.origin}${basePath}${MODELS_PATH}`,
       origin: url.origin,
       originPattern: `${url.protocol}//${url.host}/*`,
       isLocal,

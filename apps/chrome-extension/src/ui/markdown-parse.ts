@@ -14,6 +14,7 @@ export type InlineToken =
   | { type: 'em'; text: string }
   | { type: 'del'; text: string }
   | { type: 'link'; text: string; href: string }
+  | { type: 'image'; alt: string; src: string }
 
 export type Block =
   | { type: 'paragraph'; text: string }
@@ -183,6 +184,15 @@ export function parseInline(source: string): InlineToken[] {
       continue
     }
 
+    // 图片必须在链接之前匹配：![alt](url) 以 ! 开头，否则 ! 会被当文本、
+    // 后面的 [alt](url) 被误识别成链接
+    const image = /^!\[([^\]\n]*)\]\(([^()\s]+)\)/.exec(rest)
+    if (image) {
+      tokens.push({ type: 'image', alt: image[1], src: image[2] })
+      rest = rest.slice(image[0].length)
+      continue
+    }
+
     const link = /^\[([^\]\n]+)\]\(([^()\s]+)\)/.exec(rest)
     if (link) {
       tokens.push({ type: 'link', text: link[1], href: link[2] })
@@ -211,8 +221,8 @@ export function parseInline(source: string): InlineToken[] {
       continue
     }
 
-    // 普通文本：吃到下一个可能开启行内标记的字符
-    const nextSpecial = rest.slice(1).search(/[`[*_~]/)
+    // 普通文本：吃到下一个可能开启行内标记的字符（! 用于图片语法）
+    const nextSpecial = rest.slice(1).search(/[`[*_~!]/)
     const size = nextSpecial < 0 ? rest.length : nextSpecial + 1
     tokens.push({ type: 'text', text: rest.slice(0, size) })
     rest = rest.slice(size)

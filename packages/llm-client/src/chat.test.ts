@@ -201,3 +201,35 @@ describe('streamChatCompletion', () => {
     expect((error as LLMError).code).toBe('protocol')
   })
 })
+
+describe('multimodal assistant content', () => {
+  it('keeps remote image links and extracts data URL images separately', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        jsonResponse({
+          choices: [
+            {
+              message: {
+                content: [
+                  { type: 'text', text: '两张图：' },
+                  { type: 'image_url', image_url: { url: 'https://example.com/a.png' } },
+                  { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } },
+                ],
+              },
+              finish_reason: 'stop',
+            },
+          ],
+        }),
+      ),
+    )
+
+    const result = await createChatCompletion(baseRequest)
+
+    expect(result.content).toBe('两张图：')
+    expect(result.remoteImages).toEqual(['https://example.com/a.png'])
+    expect(result.generatedImages).toEqual([
+      { mimeType: 'image/png', dataUrl: 'data:image/png;base64,AAAA' },
+    ])
+  })
+})

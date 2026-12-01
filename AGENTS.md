@@ -15,7 +15,7 @@ No backend, no local server, no Playwright/CDP, no MCP. Only Chrome APIs plus th
 ```bash
 pnpm install     # install workspace deps (needs pnpm 12; esbuild must stay in allowBuilds)
 pnpm typecheck   # tsc --noEmit for every workspace package — run before you claim work is done
-pnpm test        # vitest unit tests (packages + the extension i18n layer)
+pnpm test        # vitest unit tests (packages + the extension)
 pnpm build       # production build; output: apps/chrome-extension/dist
 pnpm dev         # Vite + CRXJS hot reload for manual testing
 ```
@@ -47,9 +47,9 @@ Do not explore with recursive listings or bulk reads. Read indexes on demand:
 `docs/ai/features.md` or an ADR instead.
 
 Hot files — never read whole, locate first:
-`apps/chrome-extension/src/sidepanel/App.tsx` (~1200 lines),
-`apps/chrome-extension/src/content/index.ts` (~690),
-`apps/chrome-extension/src/options/App.tsx` (~650).
+`apps/chrome-extension/src/sidepanel/App.tsx` (~3700 lines),
+`apps/chrome-extension/src/content/index.ts` (~1570),
+`apps/chrome-extension/src/options/App.tsx` (~1160).
 
 ## Architectural rules (do not violate)
 

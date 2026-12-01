@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { DEFAULT_AGENT_LIMITS, type AgentLimits } from 'agent-core'
 import {
   createProviderId,
+  findModelConfig,
   maskApiKey,
   parseEndpoint,
   type ProviderConfig,
@@ -11,13 +12,23 @@ import {
   deleteProvider,
   loadAgentLimits,
   loadDefaultProviderId,
+  loadMultimodalProviderRefs,
   loadProviders,
   resetAgentLimits,
   saveAgentLimits,
+  saveMultimodalProviderRefs,
   saveProvider,
   setDefaultProvider,
   type AGENT_LIMITS_KEY,
+  type MultimodalModelRef,
+  type MultimodalProviderRefs,
 } from '../shared/storage'
+import {
+  DEFAULT_MEDIA_LIMITS,
+  loadMediaLimits,
+  saveMediaLimits,
+  type MediaSaveLimits,
+} from '../shared/media-store'
 import {
   LOG_MAX_TASKS,
   LOG_RETENTION_DAYS,
@@ -26,6 +37,7 @@ import {
   type LogStats,
 } from '../shared/step-log-storage'
 import ProviderForm from './ProviderForm'
+import { CHANGELOG_ENTRIES, type ChangelogEntry } from './changelog'
 import { contentStyle, shellStyle, sidebarHeaderStyle, sidebarStyle } from './styles'
 import { LANG_PREF_VALUES, type LangPref } from '../shared/i18n'
 import { langDisplayName, useI18n, type I18n } from '../shared/useI18n'
@@ -37,6 +49,7 @@ import {
   Badge,
   Button,
   Card,
+  EmptyState,
   Field,
   Icon,
   Input,
@@ -45,11 +58,13 @@ import {
   color,
   fontSize,
   fontWeight,
+  radius,
   space,
   type IconName,
+  type SelectGroup,
 } from '../ui'
 
-type MenuKey = 'providers' | 'limits' | 'logs' | 'general'
+type MenuKey = 'providers' | 'multimodal' | 'limits' | 'logs' | 'general' | 'changelog'
 
 interface MenuItem {
   key: MenuKey
@@ -80,6 +95,12 @@ export default function App() {
         label: t('options.navProviders'),
         desc: t('options.navProvidersDesc'),
       },
+      {
+        key: 'multimodal',
+        icon: 'globe',
+        label: t('options.navMultimodal'),
+        desc: t('options.navMultimodalDesc'),
+      },
       { key: 'limits', icon: 'sliders', label: t('options.navLimits'), desc: t('options.navLimitsDesc') },
       { key: 'logs', icon: 'list', label: t('options.navLogs'), desc: t('options.navLogsDesc') },
       {
@@ -87,6 +108,12 @@ export default function App() {
         icon: 'monitor',
         label: t('options.navGeneral'),
         desc: t('options.navGeneralDesc'),
+      },
+      {
+        key: 'changelog',
+        icon: 'info',
+        label: t('options.navChangelog'),
+        desc: t('options.navChangelogDesc'),
       },
     ],
     [t],
@@ -104,6 +131,10 @@ export default function App() {
   const [creating, setCreating] = useState(false)
   const [editing, setEditing] = useState<ProviderConfig | null>(null)
 
+  // —— 多模态面板引用
+  const [multimodalRefs, setMultimodalRefs] = useState<MultimodalProviderRefs>({ updatedAt: 0 })
+  const [multimodalSavedAt, setMultimodalSavedAt] = useState<number | null>(null)
+
   // —— 限额（工具调用上限）
   const [limits, setLimits] = useState<AgentLimits>(DEFAULT_AGENT_LIMITS)
   const [limitsLoading, setLimitsLoading] = useState(true)
@@ -115,9 +146,10 @@ export default function App() {
 
   const refreshProviders = useCallback(async () => {
     try {
-      const [list, storedDefault] = await Promise.all([
+      const [list, storedDefault, multimodal] = await Promise.all([
         loadProviders(),
         loadDefaultProviderId(),
+        loadMultimodalProviderRefs(),
       ])
       const effectiveDefault =
         storedDefault && list.some((item) => item.id === storedDefault)
@@ -130,6 +162,7 @@ export default function App() {
 
       setProviders(list)
       setDefaultId(effectiveDefault)
+      setMultimodalRefs(multimodal)
       setStorageError(null)
     } catch (error) {
       setStorageError(
@@ -390,6 +423,19 @@ export default function App() {
           />
         )}
 
+        {activeMenu === 'multimodal' && (
+          <MultimodalPanel
+            providers={providers}
+            refs={multimodalRefs}
+            savedAt={multimodalSavedAt}
+            onSave={async (refs) => {
+              await saveMultimodalProviderRefs(refs)
+              setMultimodalRefs(refs)
+              setMultimodalSavedAt(Date.now())
+            }}
+          />
+        )}
+
         {activeMenu === 'limits' && (
           <LimitsPanel
             limits={limits}
@@ -414,6 +460,8 @@ export default function App() {
         {activeMenu === 'general' && (
           <GeneralPanel pref={pref} currentLang={lang} onPrefChange={setPref} />
         )}
+
+        {activeMenu === 'changelog' && <ChangelogPanel entries={CHANGELOG_ENTRIES} />}
 
         <footer
           style={{
@@ -485,6 +533,7 @@ function ProvidersPanel(props: ProvidersPanelProps) {
               {props.providers.map((provider) => {
                 const endpoint = parseEndpoint(provider.baseUrl)
                 const isDefault = provider.id === props.defaultId
+                const defaultModelConfig = findModelConfig(provider.models, provider.defaultModel)
                 return (
                   <li
                     key={provider.id}
@@ -516,10 +565,22 @@ function ProvidersPanel(props: ProvidersPanelProps) {
                         style={{ fontSize: fontSize.sm, color: color.textMuted, marginTop: space.xs }}
                       >
                         {t('options.providerMeta', {
-                          model: provider.model,
+                          model: provider.defaultModel || '—',
+                          count: provider.models.length,
                           key: maskApiKey(provider.apiKey),
                         })}
                       </div>
+                      {provider.models.length === 0 && (
+                        <div
+                          style={{
+                            fontSize: fontSize.sm,
+                            color: color.danger,
+                            marginTop: space.xs,
+                          }}
+                        >
+                          {t('options.providerNoModels')}
+                        </div>
+                      )}
                       <div
                         style={{
                           fontSize: fontSize.sm,
@@ -533,11 +594,11 @@ function ProvidersPanel(props: ProvidersPanelProps) {
                       <div
                         style={{ fontSize: fontSize.xs, color: color.textFaint, marginTop: space.xs }}
                       >
-                        {provider.supportsStreaming
+                        {defaultModelConfig?.supportsStreaming
                           ? t('options.streaming')
                           : t('options.nonStreaming')}{' '}
                         ·{' '}
-                        {provider.supportsToolCalls
+                        {defaultModelConfig?.supportsToolCalls
                           ? t('options.toolCallsSupported')
                           : t('options.toolCallsUnsupported')}
                       </div>
@@ -807,6 +868,380 @@ function GeneralPanel({ pref, currentLang, onPrefChange }: GeneralPanelProps) {
               }}
             />
           </Field>
+        </div>
+      </Card>
+    </>
+  )
+}
+
+// ———————————————————————————————————— ChangelogPanel ————————————————————————————————————
+
+/** 时间轴左侧留白：容纳竖线与节点圆点 */
+const TIMELINE_INDENT = 30
+/** 节点圆点直径与竖线宽度 */
+const TIMELINE_DOT_SIZE = 10
+const TIMELINE_LINE_WIDTH = 2
+
+interface ChangelogPanelProps {
+  entries: ChangelogEntry[]
+}
+
+function ChangelogPanel({ entries }: ChangelogPanelProps) {
+  const { t, lang } = useI18n()
+
+  return (
+    <>
+      <PageHeader
+        title={t('options.changelogTitle')}
+        description={t('options.changelogDesc')}
+      />
+
+      {entries.length === 0 ? (
+        <Card>
+          <EmptyState
+            icon="info"
+            title={t('options.changelogEmptyTitle')}
+            description={t('options.changelogEmptyDesc')}
+          />
+        </Card>
+      ) : (
+        <div style={{ position: 'relative', paddingLeft: TIMELINE_INDENT }}>
+          <span
+            aria-hidden="true"
+            style={{
+              position: 'absolute',
+              left: (TIMELINE_DOT_SIZE - TIMELINE_LINE_WIDTH) / 2,
+              top: 12,
+              bottom: 12,
+              width: TIMELINE_LINE_WIDTH,
+              background: color.border,
+              borderRadius: radius.pill,
+            }}
+          />
+          {entries.map((entry) => (
+            <div
+              key={`${entry.version}-${entry.date}`}
+              style={{ position: 'relative', marginBottom: space.xl }}
+            >
+              <span
+                aria-hidden="true"
+                style={{
+                  position: 'absolute',
+                  left: -TIMELINE_INDENT,
+                  top: 16,
+                  width: TIMELINE_DOT_SIZE,
+                  height: TIMELINE_DOT_SIZE,
+                  boxSizing: 'border-box',
+                  borderRadius: radius.pill,
+                  border: `2px solid ${color.surface}`,
+                  background: color.primary,
+                }}
+              />
+              <Card>
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'baseline',
+                    justifyContent: 'space-between',
+                    flexWrap: 'wrap',
+                    gap: space.sm,
+                  }}
+                >
+                  <span
+                    style={{
+                      fontSize: fontSize.lg,
+                      fontWeight: fontWeight.semibold,
+                      color: color.text,
+                    }}
+                  >
+                    v{entry.version}
+                  </span>
+                  <span style={{ fontSize: fontSize.sm, color: color.textMuted }}>
+                    {entry.date}
+                  </span>
+                </div>
+                {entry.sections[lang].map((section, sectionIndex) => (
+                  <div
+                    key={sectionIndex}
+                    style={{ marginTop: sectionIndex === 0 ? space.md : space.lg }}
+                  >
+                    {section.title && (
+                      <div
+                        style={{
+                          marginBottom: space.xs,
+                          fontSize: fontSize.md,
+                          fontWeight: fontWeight.semibold,
+                          color: color.text,
+                        }}
+                      >
+                        {section.title}
+                      </div>
+                    )}
+                    <ul
+                      style={{
+                        margin: 0,
+                        paddingLeft: 18,
+                        fontSize: fontSize.md,
+                        color: color.textBody,
+                        lineHeight: 1.7,
+                      }}
+                    >
+                      {section.items.map((item, itemIndex) => (
+                        <li key={itemIndex}>{item}</li>
+                      ))}
+                    </ul>
+                  </div>
+                ))}
+              </Card>
+            </div>
+          ))}
+        </div>
+      )}
+    </>
+  )
+}
+
+// ———————————————————————————————————— MultimodalPanel ————————————————————————————————————
+
+interface MultimodalPanelProps {
+  providers: ProviderConfig[]
+  refs: MultimodalProviderRefs
+  savedAt: number | null
+  onSave: (refs: MultimodalProviderRefs) => Promise<void>
+}
+
+interface ModalSlot {
+  key: 'image' | 'imageGeneration'
+  title: string
+  hint: string
+  capability: 'supportsVision' | 'supportsImageGeneration'
+}
+
+/** 把「供应商 + 模型」编码成 <option value>；模型名里可能有任意字符，所以走 JSON */
+function encodeModelRef(ref: MultimodalModelRef): string {
+  return JSON.stringify({ providerId: ref.providerId, model: ref.model })
+}
+
+function decodeModelRef(value: string): MultimodalModelRef | null {
+  if (!value) return null
+  try {
+    const parsed = JSON.parse(value) as { providerId?: unknown; model?: unknown }
+    if (
+      typeof parsed.providerId === 'string' &&
+      parsed.providerId &&
+      typeof parsed.model === 'string' &&
+      parsed.model
+    ) {
+      return { providerId: parsed.providerId, model: parsed.model }
+    }
+  } catch {
+    // 非法 value 当作未配置
+  }
+  return null
+}
+
+function MultimodalPanel({ providers, refs, savedAt, onSave }: MultimodalPanelProps) {
+  const { t } = useI18n()
+  const [draft, setDraft] = useState<MultimodalProviderRefs>(refs)
+  const [saving, setSaving] = useState(false)
+  const [justSaved, setJustSaved] = useState(false)
+  const [mediaLimits, setMediaLimits] = useState<MediaSaveLimits>(DEFAULT_MEDIA_LIMITS)
+
+  useEffect(() => {
+    setDraft(refs)
+  }, [refs])
+
+  useEffect(() => {
+    void loadMediaLimits().then(setMediaLimits)
+  }, [])
+
+  const slots: ModalSlot[] = [
+    { key: 'image', title: t('multimodal.imageTitle'), hint: t('multimodal.imageHint'), capability: 'supportsVision' },
+    { key: 'imageGeneration', title: t('multimodal.imageGenTitle'), hint: t('multimodal.imageGenHint'), capability: 'supportsImageGeneration' },
+  ]
+
+  // 只列出开启了对应能力的模型，按供应商分组（和输入区的模型选择器一致的两级结构）
+  const slotGroups = useMemo(() => {
+    const build = (capability: ModalSlot['capability']): SelectGroup[] =>
+      providers
+        .map((provider) => ({
+          label: provider.name.trim() || t('multimodal.unnamedProvider'),
+          options: provider.models
+            .filter((model) => model[capability] && model.id)
+            .map((model) => ({
+              value: encodeModelRef({ providerId: provider.id, model: model.id }),
+              label: model.id,
+            })),
+        }))
+        .filter((group) => group.options.length > 0)
+
+    return {
+      image: build('supportsVision'),
+      imageGeneration: build('supportsImageGeneration'),
+    }
+  }, [providers, t])
+
+  async function handleSave() {
+    setSaving(true)
+    try {
+      await onSave(draft)
+      await saveMediaLimits(mediaLimits)
+      setJustSaved(true)
+      setTimeout(() => setJustSaved(false), 2000)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  function handleReset() {
+    setDraft({ updatedAt: 0 })
+  }
+
+  if (providers.length === 0) {
+    return (
+      <>
+        <PageHeader
+          title={t('options.multimodalTitle')}
+          description={t('options.multimodalDesc')}
+        />
+        <Card>
+          <Alert tone="info">
+            {t('multimodal.noProviders')}
+          </Alert>
+        </Card>
+      </>
+    )
+  }
+
+  return (
+    <>
+      <PageHeader
+        title={t('options.multimodalTitle')}
+        description={t('options.multimodalDesc')}
+      />
+
+      <Card>
+        <p style={{ margin: 0, fontSize: fontSize.sm, color: color.textMuted, lineHeight: 1.7 }}>
+          {t('multimodal.panelIntro')}
+        </p>
+
+        <div style={{ marginTop: space.lg, display: 'flex', flexDirection: 'column', gap: space.xl }}>
+          {slots.map((slot) => {
+            const ref = draft[slot.key] ?? null
+            const groups = slotGroups[slot.key]
+            const provider = ref ? providers.find((p) => p.id === ref.providerId) : undefined
+            const model = ref && provider ? findModelConfig(provider.models, ref.model) : undefined
+            const capabilityOn = model?.[slot.capability] === true
+            const refValue = ref ? encodeModelRef(ref) : ''
+            // 已保存的模型若被移出可选列表（能力被关掉或模型被删），仍要显示出来并给出警告
+            const orphanValue =
+              ref && !groups.some((group) => group.options.some((item) => item.value === refValue))
+            const options = orphanValue
+              ? [
+                  { value: '', label: t('multimodal.notConfigured') },
+                  {
+                    value: refValue,
+                    label: `${provider?.name.trim() || t('multimodal.unnamedProvider')} · ${ref?.model ?? ''}`,
+                  },
+                ]
+              : [{ value: '', label: t('multimodal.notConfigured') }]
+
+            return (
+              <div
+                key={slot.key}
+                style={{
+                  padding: space.md,
+                  border: `1px solid ${color.border}`,
+                  borderRadius: 8,
+                  background: color.surfaceSubtle,
+                }}
+              >
+                <Field label={slot.title} hint={slot.hint}>
+                  <Select
+                    value={refValue}
+                    style={{ maxWidth: 420 }}
+                    options={options}
+                    groups={groups}
+                    onChange={(event) => {
+                      const next = decodeModelRef(event.target.value)
+                      setDraft((prev) => ({ ...prev, [slot.key]: next }))
+                    }}
+                  />
+                </Field>
+                {groups.length === 0 && (
+                  <div style={{ marginTop: space.sm, fontSize: fontSize.sm, color: color.textMuted }}>
+                    {t('multimodal.noCapableModels')}
+                  </div>
+                )}
+                {orphanValue && (
+                  <div style={{ marginTop: space.sm, fontSize: fontSize.sm, color: color.warning }}>
+                    {t('multimodal.staleSelection')}
+                  </div>
+                )}
+                {provider && model && (
+                  <div
+                    style={{
+                      marginTop: space.sm,
+                      fontSize: fontSize.sm,
+                      color: capabilityOn ? color.textMuted : color.warning,
+                    }}
+                  >
+                    {capabilityOn
+                      ? t('multimodal.selectedProvider', {
+                          name: provider.name,
+                          model: model.id,
+                        })
+                      : t('multimodal.capabilityOff', {
+                          name: provider.name,
+                          model: model.id,
+                        })}
+                  </div>
+                )}
+              </div>
+            )
+          })}
+        </div>
+
+        <div style={{ marginTop: space.xl }}>
+          <div style={{ fontSize: fontSize.md, fontWeight: 600, marginBottom: space.sm }}>
+            {t('multimodal.saveLimitsTitle')}
+          </div>
+          <p style={{ margin: 0, fontSize: fontSize.sm, color: color.textMuted, lineHeight: 1.7 }}>
+            {t('multimodal.saveLimitsHint')}
+          </p>
+          <div style={{ display: 'flex', gap: space.xl, marginTop: space.md }}>
+            <Field label={t('multimodal.saveLimitsImages')}>
+              <Input
+                type="number"
+                min={0}
+                max={500}
+                value={String(mediaLimits.images)}
+                onChange={(event) =>
+                  setMediaLimits((prev) => ({ ...prev, images: Number(event.target.value) || 0 }))
+                }
+                style={{ width: 120 }}
+              />
+            </Field>
+          </div>
+        </div>
+
+        <div style={{ display: 'flex', gap: space.md, marginTop: space.xl }}>
+          <Button
+            variant="primary"
+            loading={saving}
+            disabled={justSaved}
+            onClick={() => void handleSave()}
+          >
+            {justSaved ? t('common.saved') : t('common.save')}
+          </Button>
+          <Button variant="secondary" onClick={handleReset}>
+            {t('multimodal.reset')}
+          </Button>
+          {savedAt && (
+            <span style={{ fontSize: fontSize.sm, color: color.textMuted, alignSelf: 'center' }}>
+              {t('common.savedAt', { time: new Date(savedAt).toLocaleTimeString() })}
+            </span>
+          )}
         </div>
       </Card>
     </>

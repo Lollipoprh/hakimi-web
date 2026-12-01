@@ -25,6 +25,7 @@ export const MESSAGE_TYPES = {
   GET_ACTIVE_TAB: 'browser-tools:get_active_tab',
   GET_PAGE_SNAPSHOT: 'browser-tools:get_page_snapshot',
   FIND_ELEMENTS: 'browser-tools:find_elements',
+  LIST_PAGE_MEDIA: 'browser-tools:list_page_media',
   CLICK_ELEMENT: 'browser-tools:click_element',
   FILL_INPUT: 'browser-tools:fill_input',
   SCROLL_PAGE: 'browser-tools:scroll_page',
@@ -47,19 +48,48 @@ export const MESSAGE_TYPES = {
   // 权限消息
   REQUEST_HOST_PERMISSION: 'permissions:request_host',
 
+  // 媒体字节抓取（Side Panel -> Service Worker）：跨域下载图片并转 data URL
+  FETCH_MEDIA_BYTES: 'media:fetch_bytes',
+
+  // 区域截图：Side Panel -> Service Worker -> Content Script，
+  // Content Script 选完区域后把结果广播给 Side Panel
+  START_REGION_SELECTION: 'capture:start_region',
+  CAPTURE_VISIBLE_TAB: 'capture:visible_tab',
+  REGION_SELECTION_RESULT: 'capture:region_result',
+
   // 配置消息
   GET_PROVIDER_CONFIG: 'config:get_provider',
   SAVE_PROVIDER_CONFIG: 'config:save_provider',
 
   // 右键菜单 -> Side Panel：请求就地翻译当前页面
   TRANSLATE_PAGE_REQUEST: 'translate:page',
+
+  // 右键菜单 -> Side Panel：把页面选中内容插入输入框
+  ADD_SELECTION_REQUEST: 'selection:add',
 } as const
+
+/** 视口坐标系（CSS px）下的矩形，用于区域截图 */
+export interface RegionRect {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+/** Content Script 选完区域后广播给 Side Panel 的结果 */
+export interface RegionSelectionResult {
+  requestId: string
+  cancelled: boolean
+  rect?: RegionRect
+  dpr?: number
+}
 
 /** 工具动作 -> 消息类型，避免在两处硬编码字符串 */
 export const BROWSER_ACTION_MESSAGE_TYPES: Record<BrowserAction, string> = {
   get_active_tab: MESSAGE_TYPES.GET_ACTIVE_TAB,
   get_page_snapshot: MESSAGE_TYPES.GET_PAGE_SNAPSHOT,
   find_elements: MESSAGE_TYPES.FIND_ELEMENTS,
+  list_page_media: MESSAGE_TYPES.LIST_PAGE_MEDIA,
   click_element: MESSAGE_TYPES.CLICK_ELEMENT,
   fill_input: MESSAGE_TYPES.FILL_INPUT,
   scroll_page: MESSAGE_TYPES.SCROLL_PAGE,

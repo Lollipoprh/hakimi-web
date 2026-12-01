@@ -82,11 +82,52 @@ export function RunBlock({
     ? liveSteps
     : (loadedSteps ?? []).map((step) => stepToEvent(step))
 
-  const statusMeta = task
-    ? TASK_STATUS_META[task.status]
-    : streaming
-      ? TASK_STATUS_META.running
+  // 是否有每个步骤的精确状态（success / error）可用：
+  // - live 阶段：内存里的 events 直接带状态
+  // - 已落盘阶段：展开后懒加载的 loadedSteps 非空
+  const hasPreciseCounts =
+    liveSteps !== null || (loadedSteps !== null && loadedSteps.length > 0)
+
+  // 计算标题行的状态标签与颜色
+  let statusLabel: string
+  let statusTone: string
+  let showStepCount = false // 标题行是否需要额外展示 "N 步"
+  let mixOkCount: number | null = null
+  let mixErrCount: number | null = null
+  if (streaming) {
+    statusLabel = t('tool.running')
+    statusTone = color.textMuted
+    showStepCount = stepCount > 0
+  } else if (hasPreciseCounts && steps.length > 0) {
+    const okCount = steps.filter((s) => s.status === 'success').length
+    const errCount = steps.filter((s) => s.status === 'error').length
+    if (okCount > 0 && errCount > 0) {
+      // 混合：分别渲染绿色"成功 N"和红色"失败 N"，避免单一颜色互相污染
+      mixOkCount = okCount
+      mixErrCount = errCount
+      statusLabel = ''
+      statusTone = ''
+      showStepCount = false
+    } else if (errCount > 0) {
+      statusLabel = t('tool.error')
+      statusTone = color.danger
+      showStepCount = true
+    } else {
+      statusLabel = t('tool.success')
+      statusTone = color.success
+      showStepCount = true
+    }
+  } else {
+    // 降级：只有 task 记录 + stepCount（懒加载还没到 / 没有 steps）
+    const meta = task
+      ? task.status === 'completed' && steps.length > 0 && steps.every((s) => s.status === 'error')
+        ? TASK_STATUS_META.failed
+        : TASK_STATUS_META[task.status]
       : TASK_STATUS_META.completed
+    statusLabel = t(meta.labelKey)
+    statusTone = meta.tone
+    showStepCount = stepCount > 0
+  }
 
   const durationMs =
     task && task.updatedAt > task.createdAt
@@ -142,10 +183,23 @@ export function RunBlock({
             style={{ color: color.textFaint }}
           />
           <span style={{ fontWeight: 500, color: color.textSecondary }}>{t('run.title')}</span>
-          <span style={{ color: statusMeta.tone }}>{t(statusMeta.labelKey)}</span>
-          <span style={{ color: color.textFaint }}>
-            {t('run.stepCount', { count: stepCount })}
-          </span>
+          {mixOkCount !== null && mixErrCount !== null ? (
+            // 混合：成功数绿色，失败数红色，中间用分隔点隔开
+            <>
+              <span style={{ color: color.success }}>
+                {t('run.mixSuccess', { count: mixOkCount })}
+              </span>
+              <span style={{ color: color.textFaint }}>·</span>
+              <span style={{ color: color.danger }}>
+                {t('run.mixError', { count: mixErrCount })}
+              </span>
+            </>
+          ) : (
+            <span style={{ color: statusTone }}>{statusLabel}</span>
+          )}
+          {showStepCount && (
+            <span style={{ color: color.textFaint }}>{t('run.stepCount', { count: stepCount })}</span>
+          )}
           {durationMs > 0 && (
             <span style={{ color: color.textFaint, marginLeft: 'auto' }}>
               {(durationMs / 1000).toFixed(1)}s

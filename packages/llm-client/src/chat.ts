@@ -7,6 +7,26 @@ import { consumeSseStream } from './sse'
 
 export type ChatRole = 'system' | 'user' | 'assistant' | 'tool'
 
+/** 多模态消息分片类型；v1 图片生成响应会用到 image_url part */
+export interface ChatTextPart {
+  type: 'text'
+  text: string
+}
+
+export interface ChatImageUrlPart {
+  type: 'image_url'
+  image_url: { url: string }
+}
+
+export type ChatContentPart = ChatTextPart | ChatImageUrlPart
+
+/** 模型在 Chat Completions 中返回的生成图片（仅 data URL 形式） */
+export interface GeneratedImage {
+  mimeType: string
+  /** data:...;base64, 前缀完整 URL */
+  dataUrl: string
+}
+
 export interface ToolCall {
   id: string
   type: 'function'
@@ -29,8 +49,9 @@ export interface ToolDefinition {
 
 export interface ChatMessage {
   role: ChatRole
-  /** assistant 只调用工具时可以为 null */
-  content: string | null
+  /** assistant 只调用工具时可以为 null。
+   *  多模态 assistant 消息可能是 ChatContentPart 数组；历史存储时可统一成 string。 */
+  content: string | ChatContentPart[] | null
   /** assistant 消息中的工具调用 */
   tool_calls?: ToolCall[]
   /** role=tool 时对应的调用 id */
@@ -54,11 +75,16 @@ export interface ChatRequest {
 }
 
 export interface ChatResult {
+  /** 拼接后的文本（只收集 type===text 的 parts） */
   content: string
   finishReason: string | null
-  /** 完整消息，可直接追加到对话历史 */
+  /** 完整消息，可直接追加到对话历史；content 可能是 ChatContentPart 数组 */
   message: ChatMessage
   toolCalls: ToolCall[]
+  /** 主模型自然返回的 data URL 图片；仅当 provider.supportsImageGeneration 时填充 */
+  generatedImages: GeneratedImage[]
+  /** 主模型直接返回的远程图片链接（http/https），由界面渲染，不自动下载 */
+  remoteImages: string[]
   /** 本次请求的 token 用量；服务未返回时为 undefined */
   usage?: TokenUsage
 }
@@ -97,23 +123,30 @@ export async function createChatCompletion(request: ChatRequest): Promise<ChatRe
     }
 
     const choice = getFirstChoice(payload)
-    const content = getChoiceMessageContent(choice) ?? ''
+    const { text, generatedImages, remoteImages, parts } = extractResponseContent(choice)
     const toolCalls = normalizeToolCalls(getChoiceMessageToolCalls(choice))
     const usage = parseUsage(payload)
 
-    if (!content && toolCalls.length === 0) {
+    if (
+      !text &&
+      generatedImages.length === 0 &&
+      remoteImages.length === 0 &&
+      toolCalls.length === 0
+    ) {
       throw new LLMError('protocol', '返回结构缺少 message.content')
     }
 
     return {
-      content,
+      content: text,
       finishReason: getFinishReason(choice),
       message: {
         role: 'assistant',
-        content: content || null,
+        content: parts ?? (text || null),
         ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}),
       },
       toolCalls,
+      generatedImages,
+      remoteImages,
       ...(usage ? { usage } : {}),
     }
   } catch (error) {
@@ -156,6 +189,7 @@ export async function streamChatCompletion(
     let malformedEvents = 0
     let usage: TokenUsage | null = null
     const toolCallBuffers = new Map<number, ToolCallBuffer>()
+    let lastFullChoice: NormalizedChoice | null = null
 
     await consumeSseStream(response.body, (data) => {
       const trimmed = data.trim()
@@ -176,6 +210,9 @@ export async function streamChatCompletion(
       const choice = getFirstChoice(chunk)
       if (!choice) return
 
+      // 记录最后一个完整 choice（SSE 通常在最后一个事件把完整 message 放回来）
+      lastFullChoice = choice
+
       const delta = getChoiceDeltaContent(choice)
       if (delta) {
         content += delta
@@ -190,8 +227,28 @@ export async function streamChatCompletion(
 
     const toolCalls = buildToolCallsFromBuffers(toolCallBuffers)
 
+    // 流式结束后，尝试从最后一个完整 choice 里提取多模态 parts（图像生成的 data URL 通常在此）
+    let generatedImages: GeneratedImage[] = []
+    let remoteImages: string[] = []
+    let finalMessageContent: string | ChatContentPart[] | null = content || null
+    if (lastFullChoice) {
+      const { text, generatedImages: images, remoteImages: remotes, parts } = extractResponseContent(lastFullChoice)
+      if (text) content = text // 用服务端最终文本覆盖增量累积（服务可能修正）
+      if (images.length > 0) generatedImages = images
+      if (remotes.length > 0) remoteImages = remotes
+      if (parts) finalMessageContent = parts
+      else if (content) finalMessageContent = content
+      else finalMessageContent = null
+    }
+
     // 一条内容都没解析出来却有非法事件，说明对方不是兼容的流式实现
-    if (!content && toolCalls.length === 0 && malformedEvents > 0) {
+    if (
+      !content &&
+      toolCalls.length === 0 &&
+      generatedImages.length === 0 &&
+      remoteImages.length === 0 &&
+      malformedEvents > 0
+    ) {
       throw new LLMError('protocol', '流式响应格式不兼容，请在设置中关闭流式输出后重试')
     }
 
@@ -200,10 +257,12 @@ export async function streamChatCompletion(
       finishReason,
       message: {
         role: 'assistant',
-        content: content || null,
+        content: finalMessageContent,
         ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}),
       },
       toolCalls,
+      generatedImages,
+      remoteImages,
       ...(usage ? { usage } : {}),
     }
   } catch (error) {
@@ -291,8 +350,8 @@ function normalizeError(error: unknown, context: RequestContext): LLMError {
 }
 
 interface NormalizedChoice {
-  message?: { content?: unknown; tool_calls?: unknown }
-  delta?: { content?: unknown; tool_calls?: unknown }
+  message?: { content?: unknown; tool_calls?: unknown; images?: unknown }
+  delta?: { content?: unknown; tool_calls?: unknown; images?: unknown }
   finish_reason?: unknown
 }
 
@@ -437,4 +496,150 @@ function buildToolCallsFromBuffers(buffers: Map<number, ToolCallBuffer>): ToolCa
       return call
     })
     .filter((call): call is ToolCall => call !== null)
+}
+
+/**
+ * 从 choice 的 message.content 里提取文本和生成图片。
+ * 既处理传统的 string content，也处理 ChatContentPart 数组。
+ * parts 返回完整数组（若原始为数组），供上层保留历史上下文；
+ * 若原始为字符串则 parts 为 null。
+ */
+function extractResponseContent(choice: NormalizedChoice | null): {
+  text: string
+  generatedImages: GeneratedImage[]
+  remoteImages: string[]
+  parts: ChatContentPart[] | null
+} {
+  const content = choice?.message?.content
+  const generatedImages: GeneratedImage[] = []
+  const remoteImages: string[] = []
+
+  // 部分网关（New API / One API 等）把生成图片放在非标准的 message.images 里，
+  // 而不是 message.content 的 image_url 分片；两种位置都要解析。
+  extractMessageImages(choice?.message?.images, generatedImages, remoteImages)
+
+  // 传统字符串路径
+  if (typeof content === 'string') {
+    let text = extractInlineImages(content, generatedImages, remoteImages)
+    const rawImage = maybeRawBase64Image(text)
+    if (rawImage) {
+      addResponseImage(rawImage, generatedImages, remoteImages)
+      text = ''
+    }
+    return { text, generatedImages, remoteImages, parts: null }
+  }
+
+  // 数组路径（多模态响应：文本 + 图片 混合）
+  if (Array.isArray(content)) {
+    let text = ''
+    const parts: ChatContentPart[] = []
+
+    for (const part of content) {
+      if (!part || typeof part !== 'object') continue
+      const record = part as Record<string, unknown>
+      const type = record.type
+      if (type === 'text' && typeof record.text === 'string') {
+        // 有些网关把图片以 data URL 或裸 base64 塞进 text 分片，先抽出来，避免撑爆上下文
+        let partText = extractInlineImages(record.text, generatedImages, remoteImages)
+        const rawImage = maybeRawBase64Image(partText)
+        if (rawImage) {
+          addResponseImage(rawImage, generatedImages, remoteImages)
+          partText = ''
+        }
+        if (partText) {
+          text += partText
+          parts.push({ type: 'text', text: partText })
+        }
+      } else if (type === 'image_url' && typeof record.image_url === 'object') {
+        const urlObj = record.image_url as Record<string, unknown>
+        const url = urlObj.url
+        if (typeof url === 'string') {
+          parts.push({ type: 'image_url', image_url: { url } })
+          addResponseImage(url, generatedImages, remoteImages)
+        }
+      }
+      // 其他未识别的 part 类型忽略
+    }
+
+    return { text, generatedImages, remoteImages, parts }
+  }
+
+  return { text: '', generatedImages, remoteImages, parts: null }
+}
+
+/** text 里内联的 data URL 图片：抽到生成图并从文本中移除 */
+const INLINE_DATA_URL_IMAGE = /data:image\/[a-z0-9.+-]+;base64,[a-z0-9+/=\s]+/gi
+
+function extractInlineImages(
+  text: string,
+  generatedImages: GeneratedImage[],
+  remoteImages: string[],
+): string {
+  if (!text.includes('data:image/')) return text
+  return text.replace(INLINE_DATA_URL_IMAGE, (match) => {
+    addResponseImage(match.trim(), generatedImages, remoteImages)
+    return ''
+  })
+}
+
+/**
+ * 有些供应商直接把裸 base64 当文本返回（长度通常几十万字符）。
+ * 只在整段文本几乎全是 base64 字符时兜底，避免误伤正常回答。
+ */
+function maybeRawBase64Image(text: string): string | null {
+  const value = text.trim()
+  if (value.length < 1000) return null
+  if (!/^[A-Za-z0-9+/=\r\n]+$/.test(value)) return null
+  const base64 = value.replace(/\s+/g, '')
+  if (base64.length < 1000) return null
+  return `data:image/png;base64,${base64}`
+}
+
+/** 单个图片地址：data URL 归为生成图，http(s) 归为远程图；重复项忽略 */
+function addResponseImage(
+  url: string,
+  generatedImages: GeneratedImage[],
+  remoteImages: string[],
+): void {
+  const value = url.trim()
+  if (/^data:image\//i.test(value)) {
+    if (generatedImages.some((image) => image.dataUrl === value)) return
+    const mimeTypeMatch = value.match(/^data:([^;]+);/)
+    generatedImages.push({ mimeType: mimeTypeMatch?.[1] ?? 'image/png', dataUrl: value })
+    return
+  }
+  if (/^https?:\/\//i.test(value) && !remoteImages.includes(value)) remoteImages.push(value)
+}
+
+/** 解析 message.images：兼容字符串、image_url 对象、url / b64_json / data 字段 */
+function extractMessageImages(
+  raw: unknown,
+  generatedImages: GeneratedImage[],
+  remoteImages: string[],
+): void {
+  if (!Array.isArray(raw)) return
+
+  for (const entry of raw) {
+    if (typeof entry === 'string') {
+      addResponseImage(entry, generatedImages, remoteImages)
+      continue
+    }
+    if (!entry || typeof entry !== 'object') continue
+
+    const record = entry as Record<string, unknown>
+    const imageUrl = record.image_url
+    if (typeof imageUrl === 'string') {
+      addResponseImage(imageUrl, generatedImages, remoteImages)
+    } else if (imageUrl && typeof imageUrl === 'object') {
+      const url = (imageUrl as Record<string, unknown>).url
+      if (typeof url === 'string') addResponseImage(url, generatedImages, remoteImages)
+    }
+    if (typeof record.url === 'string') addResponseImage(record.url, generatedImages, remoteImages)
+    if (typeof record.data === 'string' && record.data.startsWith('data:')) {
+      addResponseImage(record.data, generatedImages, remoteImages)
+    }
+    if (typeof record.b64_json === 'string' && record.b64_json) {
+      addResponseImage(`data:image/png;base64,${record.b64_json}`, generatedImages, remoteImages)
+    }
+  }
 }

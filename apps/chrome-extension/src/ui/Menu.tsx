@@ -25,6 +25,8 @@ export interface DropdownProps {
   triggerLabel: string
   /** 面板相对触发按钮的对齐方式 */
   align?: 'start' | 'end'
+  /** 面板展开方向；auto 在下方空间不足时自动上拉（侧栏输入区常用） */
+  placement?: 'auto' | 'top' | 'bottom'
   /** 面板期望宽度；实际会按视口收窄 */
   width?: number
   /** 面板语义：纯菜单用 menu，内部含搜索框等复合控件时用 dialog */
@@ -40,6 +42,7 @@ export function Dropdown({
   label,
   triggerLabel,
   align = 'start',
+  placement = 'auto',
   width = 260,
   panelRole = 'menu',
   disabled = false,
@@ -50,7 +53,8 @@ export function Dropdown({
   const [open, setOpen] = useState(false)
   const [pos, setPos] = useState<{
     left: number
-    top: number
+    top?: number
+    bottom?: number
     width: number
     maxHeight: number
   } | null>(null)
@@ -67,16 +71,22 @@ export function Dropdown({
     const panelWidth = Math.min(width, window.innerWidth - margin * 2)
     const maxLeft = Math.max(margin, window.innerWidth - panelWidth - margin)
     const preferred = align === 'end' ? rect.right - panelWidth : rect.left
-    const top = rect.bottom + space.xs
+    const spaceBelow = window.innerHeight - rect.bottom - margin
+    const spaceAbove = rect.top - margin
+    // auto：下方放不下一个像样的面板、且上方更宽裕时改为上拉
+    const openUp =
+      placement === 'top' || (placement === 'auto' && spaceBelow < 240 && spaceAbove > spaceBelow)
     setPos({
       left: Math.min(Math.max(margin, preferred), maxLeft),
-      top,
+      ...(openUp
+        ? { bottom: window.innerHeight - rect.top + space.xs }
+        : { top: rect.bottom + space.xs }),
       width: panelWidth,
-      // 面板高度按「触发按钮下方剩余空间」给足，避免把底部动作项挤出可视区；
+      // 面板高度按「展开方向剩余空间」给足，避免把动作项挤出可视区；
       // 只有视口本身装不下时才会出现面板内滚动。
-      maxHeight: Math.max(160, window.innerHeight - top - margin),
+      maxHeight: Math.max(160, openUp ? spaceAbove : spaceBelow),
     })
-  }, [open, align, width])
+  }, [open, align, placement, width])
 
   // 打开后把焦点移到第一项，键盘用户可以直接回车选择；
   // 菜单里带搜索框时优先聚焦输入框，搜索框只在会话多时出现
@@ -166,7 +176,7 @@ export function Dropdown({
             style={{
               position: 'fixed',
               left: pos.left,
-              top: pos.top,
+              ...(pos.top !== undefined ? { top: pos.top } : { bottom: pos.bottom }),
               width: pos.width,
               zIndex: zIndex.popover,
               boxSizing: 'border-box',

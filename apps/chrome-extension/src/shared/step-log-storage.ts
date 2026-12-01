@@ -269,6 +269,39 @@ export async function markInterruptedTasks(): Promise<void> {
 }
 
 /**
+ * 修复历史遗留：旧版本写入时把"工具全部失败但 loop 正常结束"的任务也标记为 completed。
+ * 启动时扫一遍，如果 status=completed 的任务存在步骤且全部 ok=false，改写为 failed。
+ * 返回被修复的任务数。
+ */
+export async function repairCompletedTasks(): Promise<number> {
+  const db = await openLocalDb()
+  const allTx = db.transaction(TASK_STORE, 'readonly')
+  const allRecords = await requestResult<LogTaskRecord[]>(
+    allTx.objectStore(TASK_STORE).getAll() as IDBRequest<LogTaskRecord[]>,
+  )
+  await txDone(allTx)
+
+  const completed = allRecords.filter((t) => t.status === 'completed')
+  if (completed.length === 0) return 0
+
+  let repaired = 0
+  for (const task of completed) {
+    const steps = await listTaskSteps(task.taskId)
+    if (steps.length === 0) continue
+    const allFailed = steps.every((s) => !s.ok)
+    if (!allFailed) continue
+
+    const fixTx = db.transaction(TASK_STORE, 'readwrite')
+    await requestResult(
+      fixTx.objectStore(TASK_STORE).put({ ...task, status: 'failed', updatedAt: Date.now() }),
+    )
+    await txDone(fixTx)
+    repaired += 1
+  }
+  return repaired
+}
+
+/**
  * 按保留策略清理：
  *   1. 删除早于保留时长的任务及其步骤（走 createdAt 索引，不做全表扫描）
  *   2. 任务总数超过上限时，从最旧的开始继续删除
@@ -403,6 +436,16 @@ export async function listTaskSteps(taskId: string): Promise<LogStepRecord[]> {
     ) as IDBRequest<LogStepRecord[]>,
   )
   return records.sort((a, b) => a.createdAt - b.createdAt || (a.id ?? 0) - (b.id ?? 0))
+}
+
+/**
+ * 删除单个任务及其步骤。
+ * 撤销一轮对话时调用：任务记录本身也是上下文的一部分（记忆块会注入
+ * 非正常结束的 run），只删消息不删账本等于没撤干净。
+ */
+export async function deleteTask(taskId: string): Promise<void> {
+  const db = await openLocalDb()
+  await deleteTaskWithSteps(db, taskId)
 }
 
 /** 删除会话时一并清理它的任务日志，避免留下无法从界面访问的孤儿数据 */

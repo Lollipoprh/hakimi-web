@@ -10,11 +10,11 @@ export format.
 
 | Surface | Where | 1.x promise |
 |---|---|---|
-| IndexedDB schema (`web-chat-helper`) | `apps/chrome-extension/src/shared/local-db.ts` | Additive only. Version bumps migrate in place; existing sessions, messages, task logs, steps and file handles are never dropped. |
+| IndexedDB schema (`web-chat-helper`) | `apps/chrome-extension/src/shared/local-db.ts` | Additive only, with one recorded exception: the v4→v5 upgrade recreates `fileHandles` so it is keyed by session, which drops legacy global bindings once (the user re-binds the file). Sessions, messages, task logs, steps and session-bound file handles are never dropped. |
 | `chrome.storage.local` keys | `shared/storage.ts`, `checkpoint-storage.ts`, `theme.ts` | Existing keys keep their meaning. New keys are optional and defaulted when absent. |
 | Cross-context messages | `shared/index.ts` message constants | Add-only: new message types may appear, existing types keep their payload shape. |
-| Tool names and arguments | `sidepanel/browser-tools.ts`, `sidepanel/file-tools.ts`, `packages/browser-tools` | An existing tool keeps its name and the meaning of its required arguments. New **optional** arguments and new tools may be added. |
-| Session export format | `docs/ai/features.md` → export/import (planned) | Carries a `version` field; readers accept older versions and reject newer ones with a clear message. |
+| Tool names and arguments | `packages/browser-tools/src/tools.ts`, `apps/chrome-extension/src/sidepanel/file-tools.ts`, `apps/chrome-extension/src/sidepanel/office-tools.ts`, `apps/chrome-extension/src/sidepanel/office-write-tools.ts` | An existing tool keeps its name and the meaning of its required arguments. New **optional** arguments and new tools may be added. |
+| Session export format | — | Not part of 1.x: there is no export/import surface. If one is added, it carries a `version` field; readers accept older versions and reject newer ones with a clear message. |
 | Provider config shape | `shared/storage.ts` (`ProviderConfig`) | Existing fields keep their meaning; new fields are optional. |
 
 ## Changes that are NOT breaking

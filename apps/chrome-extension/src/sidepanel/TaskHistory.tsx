@@ -16,9 +16,11 @@ import {
   EmptyState,
   LoadingRow,
   SkeletonLines,
+  Toggle,
   Tooltip,
   color,
   fontSize,
+  fontWeight,
   radius,
   space,
   type BadgeTone,
@@ -35,6 +37,14 @@ interface TaskHistoryProps {
   locatableTaskIds?: Set<string>
   /** 点击「定位」后切回对话并滚动到那次运行 */
   onLocate?: (taskId: string) => void
+  /** 宽栏时任务记录面板是否自动常驻右列（门控开关） */
+  autoExpand?: boolean
+  /** 门控此刻是否真的生效：开关打开但栏宽不足时为 false，用来解释「为什么现在没反应」 */
+  autoExpandActive?: boolean
+  /** 门控开关变化时回调，由父组件写入 storage */
+  onAutoExpandChange?: (value: boolean) => void
+  /** 外部删除了任务（例如撤销一轮对话）时递增，触发重新读取 */
+  refreshToken?: number
 }
 
 interface StepView {
@@ -65,6 +75,10 @@ export default function TaskHistory({
   sessionTitle,
   locatableTaskIds,
   onLocate,
+  autoExpand = true,
+  autoExpandActive = false,
+  onAutoExpandChange,
+  refreshToken = 0,
 }: TaskHistoryProps) {
   const { t } = useI18n()
   const [tasks, setTasks] = useState<LogTaskRecord[]>([])
@@ -93,7 +107,7 @@ export default function TaskHistory({
     setExpandedTaskId(null)
     setStepView(null)
     void loadTasks()
-  }, [loadTasks])
+  }, [loadTasks, refreshToken])
 
   const handleToggle = async (taskId: string) => {
     if (expandedTaskId === taskId) {
@@ -113,6 +127,14 @@ export default function TaskHistory({
     }
   }
 
+  // 开关打开时才解释状态：生效中是「已生效」，栏宽不够时是「拉宽后生效」。
+  // 关掉时不必再补一句「已关闭」——滑块本身已经说明了。
+  const gateHint = autoExpand
+    ? autoExpandActive
+      ? { text: t('history.autoExpandActive'), color: color.textFaint }
+      : { text: t('history.autoExpandPending'), color: color.warningText }
+    : null
+
   return (
     <div style={{ fontSize: fontSize.sm }}>
       {/* 头部先标明作用范围：这份列表只属于当前会话 */}
@@ -121,7 +143,7 @@ export default function TaskHistory({
           display: 'flex',
           alignItems: 'center',
           gap: space.md,
-          marginBottom: 4,
+          marginBottom: space.sm,
         }}
       >
         <Tooltip
@@ -150,6 +172,72 @@ export default function TaskHistory({
         >
           {t('history.refresh')}
         </Button>
+      </div>
+
+      {/* 宽栏常驻门控：独立成行，不再和会话标题抢宽度。
+          整行可点（24px 高），所以 28×16 的小轨道也不会变成难按的目标；
+          栏宽不足时在开关旁写明「拉宽后生效」，否则用户会以为开关坏了。 */}
+      <div
+        className="ui-gate"
+        onClick={() => {
+          if (!onAutoExpandChange) return
+          onAutoExpandChange(!autoExpand)
+        }}
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: space.sm,
+          marginBottom: space.md,
+          padding: `${space.xs}px ${space.md}px`,
+          borderRadius: radius.lg,
+          background: color.surfaceSubtle,
+          cursor: onAutoExpandChange ? 'pointer' : 'default',
+          userSelect: 'none',
+        }}
+      >
+        <Tooltip
+          content={t('history.autoExpandTip')}
+          placement="bottom"
+          style={{
+            flex: 1,
+            minWidth: 0,
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'baseline',
+            columnGap: space.sm,
+            fontSize: fontSize.xs,
+            color: color.textSecondary,
+            lineHeight: 1.5,
+          }}
+        >
+          <span style={{ fontWeight: fontWeight.medium, whiteSpace: 'nowrap' }}>
+            {t('history.autoExpand')}
+          </span>
+          {gateHint && (
+            <span style={{ color: gateHint.color, whiteSpace: 'nowrap' }}>
+              {/* 分隔点跟着提示一起换行，不会单独留在行尾 */}
+              <span aria-hidden style={{ color: color.textFaint }}>
+                ·{' '}
+              </span>
+              {gateHint.text}
+            </span>
+          )}
+        </Tooltip>
+        {/* 整行已经负责点击，这里只拦住冒泡，避免一次点击切换两次 */}
+        <span
+          style={{ flex: 'none', display: 'inline-flex' }}
+          onClick={(event) => event.stopPropagation()}
+        >
+          <Toggle
+            checked={autoExpand}
+            onChange={onAutoExpandChange ?? (() => {})}
+            ariaLabel={
+              gateHint
+                ? `${t('history.autoExpand')} · ${gateHint.text}`
+                : t('history.autoExpand')
+            }
+          />
+        </span>
       </div>
 
       <div

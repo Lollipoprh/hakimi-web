@@ -10,9 +10,17 @@ import type { ProviderConfig } from 'llm-client'
 import { useI18n } from '../../shared/useI18n'
 import { Icon, Tooltip, color, fontSize, radius, shadow, space } from '../../ui'
 
+/** 当前选中的「供应商 + 模型」组合 */
+export interface ModelSelection {
+  providerId: string
+  /** 模型名，必须属于该供应商的 models 列表 */
+  model: string
+}
+
 interface ModelGroup {
+  providerId: string
   providerName: string
-  models: ProviderConfig[]
+  models: string[]
 }
 
 interface AnchorRect {
@@ -24,9 +32,9 @@ interface AnchorRect {
 
 export interface ModelPickerProps {
   providers: ProviderConfig[]
-  value: string
+  value: ModelSelection | null
   disabled?: boolean
-  onChange: (id: string) => void
+  onChange: (selection: ModelSelection) => void
   /** 外层容器的尺寸约束；默认按内容收缩，输入区里可改成撑满剩余宽度 */
   style?: CSSProperties
   /** 输出方式说明（流式 / 非流式），只出现在触发按钮的悬浮提示里 */
@@ -54,6 +62,7 @@ const TRIGGER_STYLE: CSSProperties = {
  * 底部输入区的模型选择器。
  * 触发按钮无边框、无展开箭头、浅灰底色；点击后向上弹出。
  * 选项为「供应商 → 模型」二级数组，全部展开，仅模型可点选。
+ * 没有配置模型的供应商不会出现（选了也没法发请求）。
  */
 export function ModelPicker({
   providers,
@@ -66,24 +75,26 @@ export function ModelPicker({
   const { t } = useI18n()
   const [open, setOpen] = useState(false)
   const [anchor, setAnchor] = useState<AnchorRect | null>(null)
-  const [hoveredId, setHoveredId] = useState<string | null>(null)
+  const [hoveredKey, setHoveredKey] = useState<string | null>(null)
   const triggerRef = useRef<HTMLButtonElement | null>(null)
   const panelRef = useRef<HTMLDivElement | null>(null)
 
   // 二级数组：一级是供应商分组，二级是该供应商下的模型，渲染时全部展开。
-  // 分组键用原始名称（可能为空串），展示时再回落到「未命名供应商」，避免翻译影响分组。
+  // 分组按供应商 id 走，同名供应商不会被合并成一个不可选的分组。
   const groups = useMemo<ModelGroup[]>(() => {
-    const map = new Map<string, ProviderConfig[]>()
+    const out: ModelGroup[] = []
     for (const item of providers) {
-      const key = item.name.trim()
-      const existing = map.get(key)
-      if (existing) existing.push(item)
-      else map.set(key, [item])
+      if (item.models.length === 0) continue
+      out.push({
+        providerId: item.id,
+        providerName: item.name.trim(),
+        models: item.models.map((model) => model.id),
+      })
     }
-    return Array.from(map, ([providerName, models]) => ({ providerName, models }))
+    return out
   }, [providers])
 
-  const selected = providers.find((item) => item.id === value) ?? null
+  const selectedProvider = providers.find((item) => item.id === value?.providerId) ?? null
 
   useEffect(() => {
     if (!open) return
@@ -134,8 +145,8 @@ export function ModelPicker({
     setOpen(true)
   }
 
-  function select(id: string) {
-    onChange(id)
+  function select(selection: ModelSelection) {
+    onChange(selection)
     setOpen(false)
   }
 
@@ -162,8 +173,8 @@ export function ModelPicker({
     <div style={{ flex: '0 1 33%', minWidth: 0, ...style }}>
       <Tooltip
         content={
-          selected
-            ? [selected.name, selected.model, streamingLabel].filter(Boolean).join(' · ')
+          selectedProvider && value
+            ? [selectedProvider.name, value.model, streamingLabel].filter(Boolean).join(' · ')
             : t('picker.switchModel')
         }
         placement="bottom"
@@ -191,7 +202,7 @@ export function ModelPicker({
               whiteSpace: 'nowrap',
             }}
           >
-            {selected?.model ?? t('picker.selectModel')}
+            {value?.model ?? t('picker.selectModel')}
           </span>
           <Icon
             name="chevron-down"
@@ -205,7 +216,7 @@ export function ModelPicker({
         createPortal(
           <div ref={panelRef} role="listbox" style={panelStyle}>
             {groups.map((group) => (
-              <div key={group.providerName} style={{ padding: `${space.xs}px 0` }}>
+              <div key={group.providerId} style={{ padding: `${space.xs}px 0` }}>
                 <div
                   style={{
                     padding: `2px ${space.md}px`,
@@ -216,18 +227,20 @@ export function ModelPicker({
                 >
                   {group.providerName || t('picker.unnamed')}
                 </div>
-                {group.models.map((item) => {
-                  const isSelected = item.id === value
-                  const isHovered = item.id === hoveredId
+                {group.models.map((model) => {
+                  const key = `${group.providerId}::${model}`
+                  const isSelected =
+                    value?.providerId === group.providerId && value?.model === model
+                  const isHovered = key === hoveredKey
                   return (
                     <button
-                      key={item.id}
+                      key={key}
                       type="button"
                       role="option"
                       aria-selected={isSelected}
-                      onClick={() => select(item.id)}
-                      onMouseEnter={() => setHoveredId(item.id)}
-                      onMouseLeave={() => setHoveredId(null)}
+                      onClick={() => select({ providerId: group.providerId, model })}
+                      onMouseEnter={() => setHoveredKey(key)}
+                      onMouseLeave={() => setHoveredKey(null)}
                       style={{
                         display: 'block',
                         width: '100%',
@@ -252,7 +265,7 @@ export function ModelPicker({
                         whiteSpace: 'nowrap',
                       }}
                     >
-                      {item.model}
+                      {model}
                     </button>
                   )
                 })}

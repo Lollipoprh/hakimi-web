@@ -3,13 +3,14 @@
 // 所有模块必须经由这里打开数据库，避免各自使用不同版本号导致升级冲突。
 
 export const LOCAL_DB_NAME = 'web-chat-helper'
-export const LOCAL_DB_VERSION = 5
+export const LOCAL_DB_VERSION = 7
 
 export const TASK_STORE = 'tasks'
 export const STEP_STORE = 'steps'
 export const SESSION_STORE = 'sessions'
 export const MESSAGE_STORE = 'sessionMessages'
 export const FILE_HANDLE_STORE = 'fileHandles'
+export const MEDIA_STORE = 'media'
 
 export const TASK_CREATED_INDEX = 'by_createdAt'
 export const TASK_SESSION_INDEX = 'by_sessionId'
@@ -17,6 +18,8 @@ export const STEP_TASK_INDEX = 'by_taskId'
 export const SESSION_UPDATED_INDEX = 'by_updatedAt'
 export const MESSAGE_SESSION_INDEX = 'by_sessionId'
 export const FILE_SESSION_INDEX = 'by_sessionId'
+export const MEDIA_CREATED_INDEX = 'by_createdAt'
+export const MEDIA_SESSION_INDEX = 'by_sessionId'
 
 let dbPromise: Promise<IDBDatabase> | null = null
 
@@ -60,6 +63,18 @@ export function openLocalDb(): Promise<IDBDatabase> {
         }
         const fileStore = db.createObjectStore(FILE_HANDLE_STORE, { keyPath: 'id' })
         fileStore.createIndex(FILE_SESSION_INDEX, 'sessionId')
+      }
+
+      // v5 -> v6：保存生成/识别产出的媒体（受设置中的上限约束）
+      if (!db.objectStoreNames.contains(MEDIA_STORE)) {
+        const mediaStore = db.createObjectStore(MEDIA_STORE, { keyPath: 'id' })
+        mediaStore.createIndex(MEDIA_CREATED_INDEX, 'createdAt')
+      }
+
+      // v6 -> v7：媒体按会话归集，删会话 / 清空会话时据此清理，并支持会话级图片上限
+      const mediaStore = request.transaction?.objectStore(MEDIA_STORE)
+      if (mediaStore && !mediaStore.indexNames.contains(MEDIA_SESSION_INDEX)) {
+        mediaStore.createIndex(MEDIA_SESSION_INDEX, 'sessionId')
       }
     }
 

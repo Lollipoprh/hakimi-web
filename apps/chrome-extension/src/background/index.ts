@@ -17,12 +17,19 @@ import type {
 } from 'browser-tools'
 import { BROWSER_ACTION_MESSAGE_TYPES, MESSAGE_TYPES } from '../shared/index'
 import { originPatternFromUrl } from '../shared/permissions'
+import { startRegionOverlay } from './region-overlay'
 import {
   PENDING_TRANSLATE_REQUEST_KEY,
   TRANSLATE_PAGE_MENU_ID,
   resolveBrowserLanguage,
   type TranslatePageRequest,
 } from '../shared/translation'
+import {
+  ADD_SELECTION_MENU_ID,
+  PENDING_SELECTION_REQUEST_KEY,
+  type AddSelectionRequest,
+} from '../shared/selection'
+import { readSelection } from './selection-text'
 
 // 阶段 1：点击工具栏图标时，打开当前活动标签页的 Side Panel
 // Side Panel 需要 Chrome 114+，且需要 sidePanel 权限
@@ -58,29 +65,52 @@ chrome.action.onClicked.addListener(async (tab) => {
 // ---------------------------------------------------------------------------
 
 const TRANSLATE_MENU_TITLE_FALLBACK = '翻译当前页面(WebChatHelper)'
+const ADD_SELECTION_MENU_TITLE_FALLBACK = '添加到 Web Chat Helper'
 
-chrome.runtime.onInstalled.addListener(() => {
+/** 创建右键菜单；已有同 id 菜单时忽略 duplicate 错误 */
+function createContextMenu(
+  id: string,
+  title: string,
+  contexts: chrome.contextMenus.ContextType[],
+): void {
   chrome.contextMenus.create(
     {
-      id: TRANSLATE_PAGE_MENU_ID,
-      title:
-        chrome.i18n.getMessage('contextMenuTranslatePage') || TRANSLATE_MENU_TITLE_FALLBACK,
-      contexts: ['page'],
-      // 受保护页面无法注入 Content Script，菜单只在可操作的 http(s) 页面出现
+      id,
+      title,
+      contexts,
+      // 受保护页面无法注入脚本，菜单只在可操作的 http(s) 页面出现
       documentUrlPatterns: ['http://*/*', 'https://*/*'],
     },
     () => {
       const error = chrome.runtime.lastError
       if (error && !error.message?.includes('duplicate')) {
-        console.warn('[background] 创建翻译右键菜单失败:', error.message)
+        console.warn(`[background] 创建右键菜单 ${id} 失败:`, error.message)
       }
     },
+  )
+}
+
+chrome.runtime.onInstalled.addListener(() => {
+  createContextMenu(
+    TRANSLATE_PAGE_MENU_ID,
+    chrome.i18n.getMessage('contextMenuTranslatePage') || TRANSLATE_MENU_TITLE_FALLBACK,
+    ['page'],
+  )
+  createContextMenu(
+    ADD_SELECTION_MENU_ID,
+    chrome.i18n.getMessage('contextMenuAddSelection') || ADD_SELECTION_MENU_TITLE_FALLBACK,
+    ['selection'],
   )
 })
 
 chrome.contextMenus.onClicked.addListener((info, tab) => {
-  if (info.menuItemId !== TRANSLATE_PAGE_MENU_ID) return
-  void requestPageTranslation(tab)
+  if (info.menuItemId === TRANSLATE_PAGE_MENU_ID) {
+    void requestPageTranslation(tab)
+    return
+  }
+  if (info.menuItemId === ADD_SELECTION_MENU_ID) {
+    void addSelectionToPanel(info, tab)
+  }
 })
 
 async function requestPageTranslation(tab?: chrome.tabs.Tab): Promise<void> {
@@ -120,6 +150,89 @@ async function requestPageTranslation(tab?: chrome.tabs.Tab): Promise<void> {
   } catch {
     // 没有接收方说明 Side Panel 尚未加载；session storage 中的请求会在加载后消费
   }
+}
+
+/**
+ * 右键「添加到 Web Chat Helper」：把选中内容交给 Side Panel 输入框。
+ * 已打开的面板通过广播消息追加到当前会话；未打开时先打开面板，
+ * 请求留在 session storage，面板启动后新建会话再插入。两种路径都不自动发送。
+ */
+async function addSelectionToPanel(
+  info: chrome.contextMenus.OnClickData,
+  tab?: chrome.tabs.Tab,
+): Promise<void> {
+  const tabId = tab?.id
+  if (tabId === undefined) return
+
+  // 时间戳在打开面板之前取：面板据此判断自己是「早已打开」还是「这次才打开」
+  const id = crypto.randomUUID()
+  const createdAt = Date.now()
+
+  // sidePanel.open 必须在用户手势中、await 之前调用；面板已打开时只是聚焦
+  try {
+    await chrome.sidePanel.open({ tabId })
+  } catch (error) {
+    console.warn('[background] 打开 Side Panel 失败:', error)
+  }
+
+  const selection = await resolveSelection(tabId, info.selectionText)
+  if (!selection.text && selection.imageUrls.length === 0) return
+
+  const request: AddSelectionRequest = {
+    id,
+    tabId,
+    windowId: tab?.windowId,
+    text: selection.text,
+    imageUrls: selection.imageUrls,
+    createdAt,
+  }
+
+  // 先落盘再广播：已打开的面板消费消息并清掉暂存；未打开的面板启动后消费暂存
+  try {
+    await chrome.storage.session.set({ [PENDING_SELECTION_REQUEST_KEY]: request })
+  } catch (error) {
+    console.warn('[background] 暂存选中内容失败:', error)
+  }
+
+  try {
+    await chrome.runtime.sendMessage({
+      type: MESSAGE_TYPES.ADD_SELECTION_REQUEST,
+      payload: request,
+    })
+  } catch {
+    // 没有接收方说明 Side Panel 尚未加载；session storage 中的请求会在加载后消费
+  }
+}
+
+/**
+ * 读取完整选区：右键菜单自带的 selectionText 会被 Chrome 截断，
+ * 优先注入页面读取文本与选中范围内的图片地址；
+ * 受保护页面或未授权站点失败时退回菜单文本（此时没有图片地址）。
+ */
+async function resolveSelection(
+  tabId: number,
+  fallback: string | undefined,
+): Promise<{ text: string; imageUrls: string[] }> {
+  const fallbackText = typeof fallback === 'string' ? fallback.trim() : ''
+  try {
+    const [injection] = await chrome.scripting.executeScript({
+      target: { tabId },
+      func: readSelection,
+    })
+    const result = injection?.result
+    if (isPlainObject(result)) {
+      const text = typeof result.text === 'string' ? result.text.trim() : ''
+      const imageUrls = Array.isArray(result.imageUrls)
+        ? result.imageUrls.filter(
+            (item): item is string => typeof item === 'string' && /^https?:\/\//i.test(item),
+          )
+        : []
+      if (text || imageUrls.length > 0) return { text, imageUrls }
+    }
+  } catch {
+    // 无法注入时使用菜单提供的文本
+  }
+  return { text: fallbackText, imageUrls: [] }
 }
 
 // ---------------------------------------------------------------------------
@@ -163,6 +276,31 @@ const TOOL_ERROR_CODES: readonly string[] = [
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!isPlainObject(message) || typeof message.type !== 'string') return undefined
+
+  // 媒体字节抓取：扩展页面（有 host_permissions）代为跨域下载，
+  // Content Script 受页面 CORS 限制，不能承担这一步
+  if (message.type === MESSAGE_TYPES.FETCH_MEDIA_BYTES) {
+    if (sender.id !== chrome.runtime.id || sender.tab) return undefined
+    const payload = isPlainObject(message.payload) ? message.payload : {}
+    void fetchMediaBytes(payload).then(sendResponse)
+    return true
+  }
+
+  // 区域截图：Side Panel 发起选区，Content Script 选完后自行广播结果
+  if (message.type === MESSAGE_TYPES.START_REGION_SELECTION) {
+    if (sender.id !== chrome.runtime.id || sender.tab) return undefined
+    const payload = isPlainObject(message.payload) ? message.payload : {}
+    void startRegionSelection(payload).then(sendResponse)
+    return true
+  }
+
+  // 区域截图第二步：Content Script 隐藏遮罩后，由扩展页面请求截取当前可见区域
+  if (message.type === MESSAGE_TYPES.CAPTURE_VISIBLE_TAB) {
+    if (sender.id !== chrome.runtime.id || sender.tab) return undefined
+    const payload = isPlainObject(message.payload) ? message.payload : {}
+    void captureVisibleTab(payload).then(sendResponse)
+    return true
+  }
 
   const action = ACTION_BY_MESSAGE_TYPE[message.type]
   if (!action) return undefined
@@ -582,17 +720,20 @@ function isRestrictedUrl(url: string): boolean {
 async function ensureContentScript(tabId: number): Promise<void> {
   if (await isContentScriptAlive(tabId)) return
 
-  const files = chrome.runtime.getManifest().content_scripts?.[0]?.js ?? []
-  if (files.length === 0) {
-    throw new Error('未找到 Content Script 构建产物')
-  }
-
-  await chrome.scripting.executeScript({ target: { tabId }, files })
+  await injectContentScript(tabId)
 
   // 构建产物是 loader + 动态 import 的 chunk，监听器要等模块加载完才注册
   if (!(await waitForContentScript(tabId, 1500))) {
     throw new Error('Content Script 注入后仍未响应')
   }
+}
+
+async function injectContentScript(tabId: number): Promise<void> {
+  const files = chrome.runtime.getManifest().content_scripts?.[0]?.js ?? []
+  if (files.length === 0) {
+    throw new Error('未找到 Content Script 构建产物')
+  }
+  await chrome.scripting.executeScript({ target: { tabId }, files })
 }
 
 async function waitForContentScript(tabId: number, timeoutMs: number): Promise<boolean> {
@@ -640,8 +781,198 @@ function fail(code: ToolErrorCode, message: string): BrowserToolResponse<never> 
   return { ok: false, error: { code, message } }
 }
 
+// ---------------------------------------------------------------------------
+// 区域截图
+// ---------------------------------------------------------------------------
+
+async function startRegionSelection(
+  payload: Record<string, unknown>,
+): Promise<BrowserToolResponse<{ started: boolean }>> {
+  const requestId = typeof payload.requestId === 'string' ? payload.requestId : ''
+  const hint = typeof payload.hint === 'string' ? payload.hint : ''
+  if (!requestId) return fail('invalid_args', '缺少截图会话 id')
+
+  const tabId = typeof payload.tabId === 'number' ? payload.tabId : undefined
+  let tab: chrome.tabs.Tab
+  try {
+    tab = await resolveTab(tabId)
+  } catch (error) {
+    return fail('execution_failed', `无法确定目标标签页：${describeError(error)}`)
+  }
+  if (tab.id === undefined) return fail('execution_failed', '无法确定目标标签页')
+  if (!tab.active) return fail('execution_failed', '请先切换到要截图的标签页')
+  if (isRestrictedUrl(tab.url ?? '')) {
+    return fail('unsupported_page', '当前页面不支持截图，请切换到普通网页')
+  }
+
+  try {
+    // 直接用 scripting 注入自包含的遮罩函数：
+    // 不依赖页面里是否已有 Content Script，也不受旧版本监听器影响
+    const [injection] = await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: startRegionOverlay,
+      args: [requestId, hint, MESSAGE_TYPES.REGION_SELECTION_RESULT],
+    })
+    const result = isPlainObject(injection?.result) ? injection.result : null
+    if (result?.started !== true) {
+      return fail('execution_failed', '遮罩未成功创建，请刷新页面后重试')
+    }
+    return { ok: true, data: { started: true } }
+  } catch (error) {
+    return fail('execution_failed', `无法在页面中启动选区：${describeError(error)}`)
+  }
+}
+
+async function captureVisibleTab(
+  payload: Record<string, unknown>,
+): Promise<BrowserToolResponse<{ dataUrl: string }>> {
+  const tabId = typeof payload.tabId === 'number' ? payload.tabId : undefined
+  let tab: chrome.tabs.Tab
+  try {
+    tab = await resolveTab(tabId)
+  } catch (error) {
+    return fail('execution_failed', `无法确定目标标签页：${describeError(error)}`)
+  }
+  if (tab.id === undefined) return fail('execution_failed', '无法确定目标标签页')
+  if (!tab.active) return fail('execution_failed', '目标标签页不在前台，请切回后再截图')
+  if (isRestrictedUrl(tab.url ?? '')) {
+    return fail('unsupported_page', '当前页面不支持截图，请切换到普通网页')
+  }
+
+  try {
+    const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' })
+    return { ok: true, data: { dataUrl } }
+  } catch (error) {
+    return fail('execution_failed', `截图失败：${describeError(error)}`)
+  }
+}
+
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+// ---------------------------------------------------------------------------
+// 媒体字节抓取
+// 只允许 http(s)、按文件头校验图片类型、限制体积；返回 data URL 供侧边栏图片管线使用。
+// 这里刻意不做「远程 URL 直接交给模型」——那会让模型服务端二次抓取，绕过本机权限。
+// ---------------------------------------------------------------------------
+
+const IMAGE_MAX_BYTES = 6 * 1024 * 1024
+
+const IMAGE_MIME_BY_MAGIC: Array<{ mime: string; test: (bytes: Uint8Array) => boolean }> = [
+  { mime: 'image/jpeg', test: (b) => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff },
+  {
+    mime: 'image/png',
+    test: (b) => b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47,
+  },
+  { mime: 'image/gif', test: (b) => b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46 },
+  {
+    mime: 'image/webp',
+    test: (b) =>
+      b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 &&
+      b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50,
+  },
+]
+
+function sniffImageMime(bytes: Uint8Array): string | null {
+  for (const entry of IMAGE_MIME_BY_MAGIC) {
+    if (bytes.length >= 12 && entry.test(bytes)) return entry.mime
+  }
+  return null
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = ''
+  const chunk = 0x8000
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk))
+  }
+  return btoa(binary)
+}
+
+interface FetchedMedia {
+  /** data URL，图片管线直接可用 */
+  dataUrl: string
+  mimeType: string
+  byteLength: number
+  url: string
+}
+
+async function fetchMediaBytes(
+  payload: Record<string, unknown>,
+): Promise<BrowserToolResponse<FetchedMedia>> {
+  const rawUrl = typeof payload.url === 'string' ? payload.url.trim() : ''
+  if (!rawUrl) return fail('invalid_args', '缺少 url')
+
+  const maxAllowed = IMAGE_MAX_BYTES
+
+  let parsed: URL
+  try {
+    parsed = new URL(rawUrl)
+  } catch {
+    return fail('invalid_args', 'url 不是合法地址')
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return fail('invalid_args', '只支持 http/https 地址')
+  }
+
+  const maxBytes =
+    typeof payload.maxBytes === 'number' && payload.maxBytes > 0
+      ? Math.min(payload.maxBytes, maxAllowed)
+      : maxAllowed
+
+  let response: Response
+  try {
+    response = await fetch(parsed.toString(), {
+      credentials: 'omit',
+      redirect: 'follow',
+      // 不写 HTTP 缓存：媒体只在本次请求内用一次，落盘会长期占空间
+      cache: 'no-store',
+    })
+  } catch (error) {
+    return fail('execution_failed', `下载媒体失败：${describeError(error)}`)
+  }
+
+  if (!response.ok) {
+    return fail('execution_failed', `下载媒体失败：HTTP ${response.status}`)
+  }
+
+  const declaredLength = Number(response.headers.get('content-length') ?? '0')
+  if (declaredLength > maxBytes) {
+    return fail('invalid_args', `媒体体积超过上限（${Math.round(maxBytes / 1024 / 1024)} MB）`)
+  }
+
+  let buffer: ArrayBuffer
+  try {
+    buffer = await response.arrayBuffer()
+  } catch (error) {
+    return fail('execution_failed', `读取媒体内容失败：${describeError(error)}`)
+  }
+
+  if (buffer.byteLength > maxBytes) {
+    return fail('invalid_args', `媒体体积超过上限（${Math.round(maxBytes / 1024 / 1024)} MB）`)
+  }
+
+  const bytes = new Uint8Array(buffer)
+  // 以文件头为准，不信任响应的 Content-Type 与页面给的扩展名
+  const sniffed = sniffImageMime(bytes)
+  if (!sniffed) {
+    return fail(
+      'invalid_args',
+      '该地址不是受支持的图片格式（支持 JPEG / PNG / GIF / WebP）；SVG 与视频请改用其他方式',
+    )
+  }
+
+  const base64 = bytesToBase64(bytes)
+  return {
+    ok: true,
+    data: {
+      dataUrl: `data:${sniffed};base64,${base64}`,
+      mimeType: sniffed,
+      byteLength: bytes.byteLength,
+      url: parsed.toString(),
+    },
+  }
 }
 
 function describeError(error: unknown): string {
