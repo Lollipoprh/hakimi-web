@@ -1,6 +1,6 @@
 {
   "extDescription": {
-    "message": "A browser AI assistant built on OpenAI-compatible APIs that can read and operate the current page",
+    "message": "AI side panel that reads and acts on the page: click, fill, translate, view images, edit Office files. Any OpenAI-compatible API.",
     "description": "Description shown in the Chrome Web Store and on the extensions page"
   },
   "actionTitle": {
