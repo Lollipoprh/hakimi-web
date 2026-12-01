@@ -9,6 +9,7 @@ import { isRenderableImageUrl } from '../shared/message-image'
 import { Icon } from './Icon'
 import { Tooltip } from './Tooltip'
 import { color, fontSize, fontWeight, radius, space } from './tokens'
+import { watchResize } from './resize-watch'
 import { isSafeHref, parseInline, parseMarkdown, type Block, type InlineToken } from './markdown-parse'
 
 export interface MarkdownProps {
@@ -162,15 +163,17 @@ function TableView({
 
   // 只在真的溢出时才提示，避免每张窄表下面都挂一行没用的字。
   // 观察容器和表格本身：两者任一尺寸变化（窗口宽度、流式追加内容）都能重新判断。
+  // 测量的是溢出像素数，交给 watchResize 去重并推迟到下一帧应用：
+  // 提示行本身参与布局，在通知派发阶段直接 setState 会让浏览器报 ResizeObserver loop。
   useEffect(() => {
     const container = scrollRef.current
     if (!container) return
-    const update = () => setOverflowing(container.scrollWidth - container.clientWidth > 1)
-    update()
-    const observer = new ResizeObserver(update)
-    observer.observe(container)
     const table = container.firstElementChild
-    if (table) observer.observe(table)
+    const stopResize = watchResize({
+      targets: table ? [container, table] : [container],
+      measure: () => container.scrollWidth - container.clientWidth,
+      apply: (overflow) => setOverflowing(overflow > 1),
+    })
 
     // 鼠标用户没有触控板的横向手势：把纵向滚轮转成横向滚动。
     // 滚到两端后放行，页面还能继续正常上下滚，不会把表格当滚轮陷阱。
@@ -187,7 +190,7 @@ function TableView({
     container.addEventListener('wheel', handleWheel, { passive: false })
 
     return () => {
-      observer.disconnect()
+      stopResize()
       container.removeEventListener('wheel', handleWheel)
     }
   }, [])

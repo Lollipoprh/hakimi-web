@@ -4,7 +4,7 @@
 
 | Module | Files | Lines | Workspace dependencies |
 | --- | ---: | ---: | --- |
-| apps/chrome-extension | 85 | 23153 | `agent-core`, `browser-tools`, `llm-client` |
+| apps/chrome-extension | 86 | 23233 | `agent-core`, `browser-tools`, `llm-client` |
 | packages/agent-core | 6 | 1152 | `llm-client` |
 | packages/browser-tools | 3 | 856 | `agent-core` |
 | packages/llm-client | 8 | 1400 | - |
@@ -20,7 +20,7 @@
 
 | Path | Lines |
 | --- | ---: |
-| apps/chrome-extension/src/sidepanel/App.tsx | 4022 |
+| apps/chrome-extension/src/sidepanel/App.tsx | 4026 |
 | apps/chrome-extension/src/content/index.ts | 1557 |
 | apps/chrome-extension/src/options/App.tsx | 1284 |
 | apps/chrome-extension/src/background/index.ts | 982 |

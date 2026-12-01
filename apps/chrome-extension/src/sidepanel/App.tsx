@@ -161,6 +161,7 @@ import {
   fontWeight,
   radius,
   space,
+  watchResize,
   zIndex,
 } from '../ui'
 import { confirm } from '../shared/confirm'
@@ -420,18 +421,20 @@ export default function App() {
   /** 平台对应的快捷键文案，用于空状态提示 */
   const shortcutLabel = /Mac|iPhone|iPad/.test(navigator.userAgent) ? '⌘K' : 'Ctrl+K'
 
-  // 宽栏检测：≥600px 时把任务记录固定在右列，窄栏保持滑出层
+  // 宽栏检测：≥600px 时把任务记录固定在右列，窄栏保持滑出层。
+  // 面板宽度是用户拖动面板时逐帧变化的，测量必须经 watchResize 合并到下一帧：
+  // 在 ResizeObserver 回调里直接 setState 会让内容区在同一帧内二次布局，
+  // 浏览器于是报 ResizeObserver loop（无害但刷控制台，且宽栏要过几帧才稳定）。
   const contentRef = useRef<HTMLDivElement | null>(null)
   const [contentWidth, setContentWidth] = useState(0)
   useEffect(() => {
     const element = contentRef.current
     if (!element) return
-    const observer = new ResizeObserver((entries) => {
-      const width = entries[0]?.contentRect.width ?? 0
-      setContentWidth(Math.round(width))
+    return watchResize({
+      targets: [element],
+      measure: () => element.clientWidth,
+      apply: setContentWidth,
     })
-    observer.observe(element)
-    return () => observer.disconnect()
   }, [])
   const wide = contentWidth >= WIDE_BREAKPOINT
   // 任务记录面板的「自动常驻」门控：宽栏 + 开关开启才常驻右列
@@ -665,18 +668,19 @@ export default function App() {
   }, [input])
 
   // 宽度变化时高度也要重算：侧栏第一次铺开、用户拖动面板宽度、多行文本重新折行，
-  // 高度都会变；同时兜住「首次测量时宽度还没就绪」的情况
+  // 高度都会变；同时兜住「首次测量时宽度还没就绪」的情况。
+  // 只在宽度真的变化时才重算（applyInitial: false 只记基线），并且经 watchResize 把
+  // 写高度的动作推到下一帧：输入框自己就是被观察元素，在回调里改它的高度会让浏览器
+  // 在同一帧再次派发通知。
   useEffect(() => {
     const element = composerRef.current
     if (!element) return
-    let lastWidth = element.clientWidth
-    const observer = new ResizeObserver(() => {
-      if (element.clientWidth === lastWidth) return
-      lastWidth = element.clientWidth
-      syncComposerHeight(element)
+    return watchResize({
+      targets: [element],
+      measure: () => element.clientWidth,
+      apply: () => syncComposerHeight(element),
+      applyInitial: false,
     })
-    observer.observe(element)
-    return () => observer.disconnect()
   }, [])
 
   const openOptions = useCallback(() => {
