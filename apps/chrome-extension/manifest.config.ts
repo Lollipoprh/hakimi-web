@@ -16,7 +16,7 @@ export default defineManifest({
 
   // 权限：sidePanel 侧边栏、storage 存储配置、tabs 标签页访问、scripting 注入脚本、activeTab 当前标签页
   // downloads：供 download_file 工具把模型产出的文本另存到系统下载目录（无需用户绑定文件）
-  // contextMenus：右键「翻译当前页面」入口
+  // contextMenus：右键「翻译当前页面」与「添加到 Web Chat Helper」入口
   permissions: [
     'sidePanel',
     'storage',

@@ -10,5 +10,9 @@
   "contextMenuTranslatePage": {
     "message": "翻译当前页面(WebChatHelper)",
     "description": "网页右键菜单中的整页翻译入口"
+  },
+  "contextMenuAddSelection": {
+    "message": "添加到 Web Chat Helper",
+    "description": "网页右键菜单中的入口：把选中的文本插入侧边栏输入框"
   }
 }

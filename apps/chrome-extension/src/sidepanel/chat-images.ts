@@ -10,6 +10,7 @@ import {
   imagePlaceholder,
   type MessageImage,
 } from '../shared/message-image'
+import { mergeQuoteIntoText, type SelectionQuote } from '../shared/selection'
 import { prepareImageDataUrl } from '../shared/image-pipeline'
 import {
   loadImageDataUrl,
@@ -22,6 +23,8 @@ export interface RequestImageMessage {
   content: string
   status?: string
   images?: MessageImage[]
+  /** 用户从页面带入的引用块；装配请求时拼到文字前面 */
+  quote?: SelectionQuote
 }
 
 interface BuiltContent {
@@ -116,8 +119,9 @@ export async function buildHistoryMessages(
 
   for (let index = 0; index < messages.length; index += 1) {
     const message = messages[index]
+    const text = mergeQuoteIntoText(message.content, message.quote)
     if (index === lastImageIndex && message.role === 'user') {
-      const built = await buildContent(message.content, message.images, remaining)
+      const built = await buildContent(text, message.images, remaining)
       remaining = Math.max(0, remaining - built.used)
       result.push({ role: message.role, content: built.content })
       continue
@@ -129,8 +133,8 @@ export async function buildHistoryMessages(
       )
       .join(' ')
     const content = placeholders
-      ? `${message.content ? `${message.content}\n` : ''}${placeholders}`
-      : message.content
+      ? `${text ? `${text}\n` : ''}${placeholders}`
+      : text
     result.push({ role: message.role, content })
   }
 

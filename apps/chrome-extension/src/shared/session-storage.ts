@@ -5,6 +5,7 @@
 
 import { clearChatMessages, loadChatMessages } from './chat-storage'
 import type { MessageImage } from './message-image'
+import type { SelectionQuote } from './selection'
 import {
   MESSAGE_SESSION_INDEX,
   MESSAGE_STORE,
@@ -82,6 +83,8 @@ export interface SessionMessageRecord {
   taskId?: string
   /** 消息附带的图片；缩略图随消息存，原图在媒体仓 */
   images?: MessageImage[]
+  /** 用户从页面带入的引用块；只读展示，发送时拼进模型请求 */
+  quote?: SelectionQuote
 }
 
 /** 新建空白会话 */
@@ -154,7 +157,7 @@ export async function appendSessionMessage(
         ? firstImage.alt ?? firstImage.url
         : firstImage.name
       : ''
-    const fallbackTitle = message.content || firstImageName
+    const fallbackTitle = message.content || message.quote?.text.trim() || firstImageName
     const nextTitle =
       session.title === DEFAULT_SESSION_TITLE && message.role === 'user' && fallbackTitle
         ? deriveTitle(fallbackTitle)

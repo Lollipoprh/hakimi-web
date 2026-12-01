@@ -3,8 +3,10 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import { useI18n } from '../../shared/useI18n'
 import type { MessageImage } from '../../shared/message-image'
+import type { SelectionQuote } from '../../shared/selection'
 import { IconButton, Markdown, color, containsTable, fontSize, radius, space } from '../../ui'
 import { MessageImages } from './MessageImages'
+import { PageQuoteBlock } from './PageQuoteBlock'
 
 export type MessageStatus = 'complete' | 'streaming' | 'error' | 'cancelled'
 
@@ -15,8 +17,10 @@ export interface MessageBubbleProps {
   error?: string
   /** 消息附带的图片；用户上传与助手产出都走同一套网格 */
   images?: MessageImage[]
+  /** 用户从页面带入的引用块；只读展示，不参与编辑 */
+  quote?: SelectionQuote
   /** 用户消息：把内容放回输入框继续编辑（不删除历史） */
-  onEdit?: (content: string) => void
+  onEdit?: (content: string, quote?: SelectionQuote) => void
 }
 
 export function MessageBubble({
@@ -25,6 +29,7 @@ export function MessageBubble({
   status,
   error,
   images,
+  quote,
   onEdit,
 }: MessageBubbleProps) {
   const { t } = useI18n()
@@ -67,6 +72,9 @@ export function MessageBubble({
     border: isError ? `1px solid ${color.dangerBorder}` : 'none',
   }
 
+  // 只带引用、没有正文的用户消息不再渲染空气泡
+  const showBubble = !isUser || content.trim().length > 0 || (images?.length ?? 0) > 0
+
   const streamingCaret =
     status === 'streaming' && content ? (
       <span aria-hidden="true" style={{ color: color.textFaint }}>
@@ -86,29 +94,37 @@ export function MessageBubble({
         minWidth: 0,
       }}
     >
-      <div
-        style={bubble}
-        // 流式回复持续追加文本：声明为 polite 区域，读屏会在停顿处播报增量
-        aria-live={status === 'streaming' ? 'polite' : undefined}
-        aria-busy={status === 'streaming' ? true : undefined}
-      >
-        {isUser && images && images.length > 0 && <MessageImages images={images} />}
-        {isUser ? content : <Markdown source={content} trailing={streamingCaret} tableSurface={bubbleSurface} />}
-        {!isUser && images && images.length > 0 && <MessageImages images={images} />}
-        {status === 'streaming' &&
-          !content && <span style={{ color: color.textFaint }}>{t('message.generating')}</span>}
-        {status === 'cancelled' && (
-          <span style={{ color: color.textFaint, fontSize: fontSize.xs }}>
-            {t('message.cancelled')}
-          </span>
-        )}
-        {status === 'error' && (
-          <span style={{ color: color.danger, fontSize: fontSize.xs }}>
-            {content ? ' ' : ''}
-            {error ?? t('message.failed')}
-          </span>
-        )}
-      </div>
+      {isUser && quote && (
+        <div style={{ width: '100%', marginBottom: space.xs }}>
+          <PageQuoteBlock quote={quote} />
+        </div>
+      )}
+
+      {showBubble && (
+        <div
+          style={bubble}
+          // 流式回复持续追加文本：声明为 polite 区域，读屏会在停顿处播报增量
+          aria-live={status === 'streaming' ? 'polite' : undefined}
+          aria-busy={status === 'streaming' ? true : undefined}
+        >
+          {isUser && images && images.length > 0 && <MessageImages images={images} />}
+          {isUser ? content : <Markdown source={content} trailing={streamingCaret} tableSurface={bubbleSurface} />}
+          {!isUser && images && images.length > 0 && <MessageImages images={images} />}
+          {status === 'streaming' &&
+            !content && <span style={{ color: color.textFaint }}>{t('message.generating')}</span>}
+          {status === 'cancelled' && (
+            <span style={{ color: color.textFaint, fontSize: fontSize.xs }}>
+              {t('message.cancelled')}
+            </span>
+          )}
+          {status === 'error' && (
+            <span style={{ color: color.danger, fontSize: fontSize.xs }}>
+              {content ? ' ' : ''}
+              {error ?? t('message.failed')}
+            </span>
+          )}
+        </div>
+      )}
 
       {/* 悬浮或键盘聚焦时出现；空内容不显示动作 */}
       {content.trim().length > 0 && (
@@ -129,7 +145,7 @@ export function MessageBubble({
               size="xs"
               label={t('message.edit')}
               tooltipPlacement="bottom"
-              onClick={() => onEdit(content)}
+              onClick={() => onEdit(content, quote)}
             />
           )}
         </div>

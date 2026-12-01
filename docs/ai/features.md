@@ -16,6 +16,13 @@ Use these product terms to find files and symbols. Line numbers belong in the ge
 - Browser-language detection and the packaged task prompt: `apps/chrome-extension/src/shared/translation.ts` (`resolveBrowserLanguage`, `buildTranslatePageTask`)
 - Side Panel consumption and auto-start: `apps/chrome-extension/src/sidepanel/App.tsx` (`startQueuedTranslate`, `PENDING_TRANSLATE_REQUEST_KEY`) — creates a new session so every run is saved to task history
 
+## Add selected page text to the Side Panel from the context menu
+
+- Menu creation and click routing: `apps/chrome-extension/src/background/index.ts` (`addSelectionToPanel`, `resolveSelection`) — the selection menu reads the full selection by injecting `apps/chrome-extension/src/background/selection-text.ts` (`readSelection`), which also collects the `http(s)` URLs of `<img>` elements inside the selected range; it falls back to the truncated `info.selectionText` (no image URLs) when injection is not allowed
+- Request shape, validation, TTL and the Markdown quote formatter: `apps/chrome-extension/src/shared/selection.ts` (`AddSelectionRequest`, `isAddSelectionRequest`, `formatSelectionQuote`) — selected image URLs are appended as quoted link lines only; they are never downloaded or attached as media
+- Side Panel consumption: `apps/chrome-extension/src/sidepanel/App.tsx` (`applySelectionQuote`, `startQueuedSelection`, `PENDING_SELECTION_REQUEST_KEY`) — an already-initialised panel attaches the quote to the current composer via the broadcast message; a panel opened by the same click consumes the stored request and creates a new session first. The selection is only drafted, never auto-sent.
+- Quote block UI and sending: `apps/chrome-extension/src/sidepanel/components/PageQuoteBlock.tsx` renders the reference above the composer as a read-only block with a remove action (never inside the editable textarea); `handleSend` merges it into the model request through `mergeQuoteIntoText` (`shared/selection.ts`) and persists it on `SessionMessageRecord.quote`, so `MessageBubble` can show the same read-only block in the transcript. History assembly in `sidepanel/chat-images.ts` also merges the quote.
+
 ## Connection test in settings
 
 - Logic: `packages/llm-client/src/connection-test.ts` (`testConnection`)

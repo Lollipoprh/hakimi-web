@@ -4,7 +4,7 @@
 
 | Module | Files | Lines | Workspace dependencies |
 | --- | ---: | ---: | --- |
-| apps/chrome-extension | 80 | 21924 | `agent-core`, `browser-tools`, `llm-client` |
+| apps/chrome-extension | 83 | 22416 | `agent-core`, `browser-tools`, `llm-client` |
 | packages/agent-core | 6 | 1152 | `llm-client` |
 | packages/browser-tools | 3 | 856 | `agent-core` |
 | packages/llm-client | 8 | 1400 | - |
@@ -20,12 +20,12 @@
 
 | Path | Lines |
 | --- | ---: |
-| apps/chrome-extension/src/sidepanel/App.tsx | 3660 |
+| apps/chrome-extension/src/sidepanel/App.tsx | 3824 |
 | apps/chrome-extension/src/content/index.ts | 1557 |
 | apps/chrome-extension/src/options/App.tsx | 1146 |
+| apps/chrome-extension/src/background/index.ts | 982 |
 | apps/chrome-extension/src/sidepanel/office-write-tools.ts | 912 |
-| apps/chrome-extension/src/shared/i18n.ts | 896 |
-| apps/chrome-extension/src/background/index.ts | 870 |
+| apps/chrome-extension/src/shared/i18n.ts | 902 |
 | apps/chrome-extension/src/sidepanel/file-tools.ts | 797 |
 | packages/agent-core/src/loop.ts | 771 |
 | apps/chrome-extension/src/options/ProviderForm.tsx | 743 |

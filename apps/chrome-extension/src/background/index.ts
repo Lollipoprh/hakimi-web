@@ -24,6 +24,12 @@ import {
   resolveBrowserLanguage,
   type TranslatePageRequest,
 } from '../shared/translation'
+import {
+  ADD_SELECTION_MENU_ID,
+  PENDING_SELECTION_REQUEST_KEY,
+  type AddSelectionRequest,
+} from '../shared/selection'
+import { readSelection } from './selection-text'
 
 // 阶段 1：点击工具栏图标时，打开当前活动标签页的 Side Panel
 // Side Panel 需要 Chrome 114+，且需要 sidePanel 权限
@@ -59,29 +65,52 @@ chrome.action.onClicked.addListener(async (tab) => {
 // ---------------------------------------------------------------------------
 
 const TRANSLATE_MENU_TITLE_FALLBACK = '翻译当前页面(WebChatHelper)'
+const ADD_SELECTION_MENU_TITLE_FALLBACK = '添加到 Web Chat Helper'
 
-chrome.runtime.onInstalled.addListener(() => {
+/** 创建右键菜单；已有同 id 菜单时忽略 duplicate 错误 */
+function createContextMenu(
+  id: string,
+  title: string,
+  contexts: chrome.contextMenus.ContextType[],
+): void {
   chrome.contextMenus.create(
     {
-      id: TRANSLATE_PAGE_MENU_ID,
-      title:
-        chrome.i18n.getMessage('contextMenuTranslatePage') || TRANSLATE_MENU_TITLE_FALLBACK,
-      contexts: ['page'],
-      // 受保护页面无法注入 Content Script，菜单只在可操作的 http(s) 页面出现
+      id,
+      title,
+      contexts,
+      // 受保护页面无法注入脚本，菜单只在可操作的 http(s) 页面出现
       documentUrlPatterns: ['http://*/*', 'https://*/*'],
     },
     () => {
       const error = chrome.runtime.lastError
       if (error && !error.message?.includes('duplicate')) {
-        console.warn('[background] 创建翻译右键菜单失败:', error.message)
+        console.warn(`[background] 创建右键菜单 ${id} 失败:`, error.message)
       }
     },
+  )
+}
+
+chrome.runtime.onInstalled.addListener(() => {
+  createContextMenu(
+    TRANSLATE_PAGE_MENU_ID,
+    chrome.i18n.getMessage('contextMenuTranslatePage') || TRANSLATE_MENU_TITLE_FALLBACK,
+    ['page'],
+  )
+  createContextMenu(
+    ADD_SELECTION_MENU_ID,
+    chrome.i18n.getMessage('contextMenuAddSelection') || ADD_SELECTION_MENU_TITLE_FALLBACK,
+    ['selection'],
   )
 })
 
 chrome.contextMenus.onClicked.addListener((info, tab) => {
-  if (info.menuItemId !== TRANSLATE_PAGE_MENU_ID) return
-  void requestPageTranslation(tab)
+  if (info.menuItemId === TRANSLATE_PAGE_MENU_ID) {
+    void requestPageTranslation(tab)
+    return
+  }
+  if (info.menuItemId === ADD_SELECTION_MENU_ID) {
+    void addSelectionToPanel(info, tab)
+  }
 })
 
 async function requestPageTranslation(tab?: chrome.tabs.Tab): Promise<void> {
@@ -121,6 +150,89 @@ async function requestPageTranslation(tab?: chrome.tabs.Tab): Promise<void> {
   } catch {
     // 没有接收方说明 Side Panel 尚未加载；session storage 中的请求会在加载后消费
   }
+}
+
+/**
+ * 右键「添加到 Web Chat Helper」：把选中内容交给 Side Panel 输入框。
+ * 已打开的面板通过广播消息追加到当前会话；未打开时先打开面板，
+ * 请求留在 session storage，面板启动后新建会话再插入。两种路径都不自动发送。
+ */
+async function addSelectionToPanel(
+  info: chrome.contextMenus.OnClickData,
+  tab?: chrome.tabs.Tab,
+): Promise<void> {
+  const tabId = tab?.id
+  if (tabId === undefined) return
+
+  // 时间戳在打开面板之前取：面板据此判断自己是「早已打开」还是「这次才打开」
+  const id = crypto.randomUUID()
+  const createdAt = Date.now()
+
+  // sidePanel.open 必须在用户手势中、await 之前调用；面板已打开时只是聚焦
+  try {
+    await chrome.sidePanel.open({ tabId })
+  } catch (error) {
+    console.warn('[background] 打开 Side Panel 失败:', error)
+  }
+
+  const selection = await resolveSelection(tabId, info.selectionText)
+  if (!selection.text && selection.imageUrls.length === 0) return
+
+  const request: AddSelectionRequest = {
+    id,
+    tabId,
+    windowId: tab?.windowId,
+    text: selection.text,
+    imageUrls: selection.imageUrls,
+    createdAt,
+  }
+
+  // 先落盘再广播：已打开的面板消费消息并清掉暂存；未打开的面板启动后消费暂存
+  try {
+    await chrome.storage.session.set({ [PENDING_SELECTION_REQUEST_KEY]: request })
+  } catch (error) {
+    console.warn('[background] 暂存选中内容失败:', error)
+  }
+
+  try {
+    await chrome.runtime.sendMessage({
+      type: MESSAGE_TYPES.ADD_SELECTION_REQUEST,
+      payload: request,
+    })
+  } catch {
+    // 没有接收方说明 Side Panel 尚未加载；session storage 中的请求会在加载后消费
+  }
+}
+
+/**
+ * 读取完整选区：右键菜单自带的 selectionText 会被 Chrome 截断，
+ * 优先注入页面读取文本与选中范围内的图片地址；
+ * 受保护页面或未授权站点失败时退回菜单文本（此时没有图片地址）。
+ */
+async function resolveSelection(
+  tabId: number,
+  fallback: string | undefined,
+): Promise<{ text: string; imageUrls: string[] }> {
+  const fallbackText = typeof fallback === 'string' ? fallback.trim() : ''
+  try {
+    const [injection] = await chrome.scripting.executeScript({
+      target: { tabId },
+      func: readSelection,
+    })
+    const result = injection?.result
+    if (isPlainObject(result)) {
+      const text = typeof result.text === 'string' ? result.text.trim() : ''
+      const imageUrls = Array.isArray(result.imageUrls)
+        ? result.imageUrls.filter(
+            (item): item is string => typeof item === 'string' && /^https?:\/\//i.test(item),
+          )
+        : []
+      if (text || imageUrls.length > 0) return { text, imageUrls }
+    }
+  } catch {
+    // 无法注入时使用菜单提供的文本
+  }
+  return { text: fallbackText, imageUrls: [] }
 }
 
 // ---------------------------------------------------------------------------

@@ -63,6 +63,9 @@ export const MESSAGE_TYPES = {
 
   // 右键菜单 -> Side Panel：请求就地翻译当前页面
   TRANSLATE_PAGE_REQUEST: 'translate:page',
+
+  // 右键菜单 -> Side Panel：把页面选中内容插入输入框
+  ADD_SELECTION_REQUEST: 'selection:add',
 } as const
 
 /** 视口坐标系（CSS px）下的矩形，用于区域截图 */

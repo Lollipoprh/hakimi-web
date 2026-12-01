@@ -121,6 +121,7 @@ import { ArtifactList } from './components/ArtifactList'
 import { CommandPalette, type PaletteAction } from './components/CommandPalette'
 import { FilePreview } from './components/FilePreview'
 import { MessageBubble, type MessageStatus } from './components/MessageBubble'
+import { PageQuoteBlock } from './components/PageQuoteBlock'
 import { ModelPicker, type ModelSelection } from './components/ModelPicker'
 import { RunBlock } from './components/RunBlock'
 import { SessionMenu } from './components/SessionMenu'
@@ -172,6 +173,14 @@ import {
   isTranslatePageRequest,
   type TranslatePageRequest,
 } from '../shared/translation'
+import {
+  PENDING_SELECTION_REQUEST_KEY,
+  SELECTION_REQUEST_TTL_MS,
+  isAddSelectionRequest,
+  mergeQuoteIntoText,
+  type AddSelectionRequest,
+  type SelectionQuote,
+} from '../shared/selection'
 
 /** 右键菜单请求的有效期：超过后视为过期，避免下次打开面板时误触发 */
 const TRANSLATE_REQUEST_TTL_MS = 60_000
@@ -302,6 +311,8 @@ interface UiMessage {
   kind?: 'notice'
   /** 消息附带的图片（用户上传 / 助手生成 / 远程链接） */
   images?: MessageImage[]
+  /** 用户从页面带入的引用块 */
+  quote?: SelectionQuote
 }
 
 interface DraftImage {
@@ -331,6 +342,8 @@ export default function App() {
   const [input, setInput] = useState('')
   // 输入区草稿图片：发送后清空，未发送前可逐张移除
   const [draftImages, setDraftImages] = useState<DraftImage[]>([])
+  // 页面右键带入的引用块：只读展示在输入区上方，发送时拼进模型请求
+  const [pageQuote, setPageQuote] = useState<SelectionQuote | null>(null)
   const [previewDraftImage, setPreviewDraftImage] = useState<DraftImage | null>(null)
   // 区域截图的一次性会话 id：Content Script 广播结果时据此过滤过期消息
   const regionRequestRef = useRef<string | null>(null)
@@ -453,7 +466,13 @@ export default function App() {
   const queuedTranslateRef = useRef<TranslatePageRequest | null>(null)
   const handledTranslateIdsRef = useRef<Set<string>>(new Set())
   const translateStartingRef = useRef(false)
-  // 当前 Side Panel 所在窗口：只处理本窗口触发的翻译请求
+  // 右键菜单「添加到 Web Chat Helper」：待处理请求与去重集合
+  const [queuedSelection, setQueuedSelection] = useState<AddSelectionRequest | null>(null)
+  const queuedSelectionRef = useRef<AddSelectionRequest | null>(null)
+  const handledSelectionIdsRef = useRef<Set<string>>(new Set())
+  // 本面板的挂载时间：请求创建时间晚于它，说明面板是这次右键才打开的
+  const panelMountedAtRef = useRef(Date.now())
+  // 当前 Side Panel 所在窗口：只处理本窗口触发的右键请求
   const windowIdRef = useRef<number | null>(null)
 
   // 读取默认供应商及其余可选供应商
@@ -677,6 +696,7 @@ export default function App() {
     setBanner(null)
     setPendingPageOrigin(null)
     setPendingConfirmation(null)
+    setPageQuote(null)
     setTokenUsage({ inputTokens: 0, outputTokens: 0 })
     setContextTokens(0)
     await Promise.all([
@@ -704,6 +724,7 @@ export default function App() {
         const target = sessions.find((session) => session.sessionId === sessionId)
         setMessages(stored.map(toUiMessage))
         setDraftImages([])
+        setPageQuote(null)
         setBoundFiles(files)
         setTokenUsage({
           inputTokens: target?.inputTokens ?? 0,
@@ -733,6 +754,7 @@ export default function App() {
       setMessages([])
       setBoundFiles([])
       setDraftImages([])
+      setPageQuote(null)
       setTokenUsage({ inputTokens: 0, outputTokens: 0 })
       setContextTokens(0)
       setBanner(null)
@@ -903,8 +925,9 @@ export default function App() {
   }, [])
 
   /** 把历史消息放回输入框，用户改完再发；不删除原有记录 */
-  const handleEditMessage = useCallback((text: string) => {
+  const handleEditMessage = useCallback((text: string, quote?: SelectionQuote) => {
     setInput(text)
+    setPageQuote(quote ?? null)
     composerRef.current?.focus()
   }, [])
 
@@ -1309,10 +1332,22 @@ export default function App() {
       : (historyOverride ?? messages)
     const pendingImages = retryUser ? [] : draftImages.map((image) => image.prepared)
     const existingImages = retryUser?.images ?? []
-    if ((!text && pendingImages.length === 0 && existingImages.length === 0) || !sessionId) return
+    // 页面引用：重新生成沿用原消息的引用；指令类文本（textOverride）不夹带草稿引用
+    const pendingQuote = retryUser
+      ? retryUser.quote
+      : textOverride === undefined
+        ? pageQuote ?? undefined
+        : undefined
+    if (
+      (!text && pendingImages.length === 0 && existingImages.length === 0 && !pendingQuote) ||
+      !sessionId
+    ) {
+      return
+    }
     if (retry && !retryUser) return
-    // 纯图片消息没有文字，用固定目标兜底会话标题与任务记录
-    const goalText = text || t('sidepanel.imageOnlyGoal')
+    // 纯图片 / 纯引用消息没有文字，用固定目标兜底会话标题与任务记录
+    const quoteGoal = pendingQuote?.text.trim().split('\n')[0]?.slice(0, 80) ?? ''
+    const goalText = text || quoteGoal || t('sidepanel.imageOnlyGoal')
 
     // 指令回执只存在于前端：刷新即消失，也不会被带进模型请求
     const pushNotice = (content: string) => {
@@ -1515,6 +1550,7 @@ export default function App() {
         status: 'complete',
         createdAt: now,
         images: [],
+        ...(pendingQuote ? { quote: pendingQuote } : {}),
       }
     // 任务 ID 在发送时确定，日志、检查点、会话消息共用，便于按任务检索
     const taskId = crypto.randomUUID()
@@ -1601,6 +1637,7 @@ export default function App() {
     if (textOverride === undefined) {
       setInput('')
       setDraftImages([])
+      setPageQuote(null)
     }
     setBanner(pageWarning)
     setPendingPageOrigin(null)
@@ -1628,7 +1665,11 @@ export default function App() {
       console.warn('[memory] 记忆块装配失败', error)
     }
 
-    const userContent = await buildUserContent(text, userMessage.images, pendingImages)
+    const userContent = await buildUserContent(
+      mergeQuoteIntoText(text, pendingQuote),
+      userMessage.images,
+      pendingImages,
+    )
     const requestMessages: LlmChatMessage[] = [
       { role: 'system', content: SYSTEM_PROMPT },
       ...(mediaInstruction ? [{ role: 'system' as const, content: mediaInstruction }] : []),
@@ -1649,6 +1690,7 @@ export default function App() {
         ...(mediaLimits.images > 0 && userMessage.images?.length
           ? { images: userMessage.images }
           : {}),
+        ...(pendingQuote ? { quote: pendingQuote } : {}),
       })
         .then(() => refreshSessions())
         .catch((error: unknown) => console.warn('[session] 用户消息落盘失败', error))
@@ -2256,6 +2298,116 @@ export default function App() {
     void startQueuedTranslate(queuedTranslate)
   }, [queuedTranslate, historyLoaded, loading, generating, provider, t])
 
+  // ---- 右键菜单「添加到 Web Chat Helper」 -----------------------------------
+  // 已初始化的面板把选中内容追加到当前会话的输入框；
+  // 面板是随本次右键才打开时新建会话再插入。选中内容只作为引用草稿，不自动发送。
+
+  const enqueueSelection = useCallback((request: AddSelectionRequest) => {
+    if (handledSelectionIdsRef.current.has(request.id)) return
+    if (queuedSelectionRef.current?.id === request.id) return
+    handledSelectionIdsRef.current.add(request.id)
+    queuedSelectionRef.current = request
+    setQueuedSelection(request)
+  }, [])
+
+  // 引用内容不进入输入框：单独显示成只读引用块，用户仍可编辑自己的指令
+  const applySelectionQuote = useCallback((text: string, imageUrls?: string[]) => {
+    setPageQuote({ text, imageUrls })
+    setView('chat')
+    window.requestAnimationFrame(() => {
+      composerRef.current?.focus()
+    })
+  }, [])
+
+  const clearPageQuote = useCallback(() => setPageQuote(null), [])
+
+  function isSelectionRequestRelevant(request: AddSelectionRequest): boolean {
+    if (Date.now() - request.createdAt > SELECTION_REQUEST_TTL_MS) return false
+    if (request.windowId === undefined || windowIdRef.current === null) return true
+    return request.windowId === windowIdRef.current
+  }
+
+  // 已打开的 Side Panel：收到广播后追加到当前输入框
+  useEffect(() => {
+    const listener = (message: unknown): void => {
+      if (typeof message !== 'object' || message === null) return
+      const record = message as { type?: unknown; payload?: unknown }
+      if (record.type !== MESSAGE_TYPES.ADD_SELECTION_REQUEST) return
+      if (!isAddSelectionRequest(record.payload)) return
+      if (!isSelectionRequestRelevant(record.payload)) return
+      if (handledSelectionIdsRef.current.has(record.payload.id)) return
+      void chrome.storage.session.remove(PENDING_SELECTION_REQUEST_KEY)
+      // 请求创建于面板挂载之后，说明面板早已打开：放进当前会话
+      // 否则面板是这次右键才打开的，按需求新建会话
+      const openedByThisRequest = panelMountedAtRef.current >= record.payload.createdAt
+      if (!historyLoaded || openedByThisRequest) {
+        enqueueSelection(record.payload)
+        return
+      }
+      handledSelectionIdsRef.current.add(record.payload.id)
+      applySelectionQuote(record.payload.text, record.payload.imageUrls)
+    }
+    chrome.runtime.onMessage.addListener(listener)
+    return () => chrome.runtime.onMessage.removeListener(listener)
+  }, [historyLoaded, enqueueSelection, applySelectionQuote])
+
+  // 刚打开的 Side Panel：初始化完成后从 session storage 取一次待处理选中内容
+  const pendingSelectionConsumedRef = useRef(false)
+  useEffect(() => {
+    if (!historyLoaded || pendingSelectionConsumedRef.current) return
+    pendingSelectionConsumedRef.current = true
+    void (async () => {
+      try {
+        const stored = await chrome.storage.session.get(PENDING_SELECTION_REQUEST_KEY)
+        const request = stored[PENDING_SELECTION_REQUEST_KEY]
+        if (!isAddSelectionRequest(request)) return
+        if (!isSelectionRequestRelevant(request)) return
+        await chrome.storage.session.remove(PENDING_SELECTION_REQUEST_KEY)
+        enqueueSelection(request)
+      } catch (error) {
+        console.warn('[sidepanel] 读取待处理选中内容失败', error)
+      }
+    })()
+  }, [historyLoaded, enqueueSelection])
+
+  async function startQueuedSelection(request: AddSelectionRequest) {
+    try {
+      const session = await createSession()
+      setSessions((prev) => [session, ...prev])
+      setActiveSessionId(session.sessionId)
+      await saveActiveSessionId(session.sessionId)
+      setMessages([])
+      setView('chat')
+      setBanner(null)
+      if (request.tabId !== undefined) {
+        try {
+          const tab = await chrome.tabs.get(request.tabId)
+          activeTabRef.current = { id: tab.id, url: tab.url }
+        } catch (error) {
+          console.warn('[sidepanel] 选中内容对应的标签页已不存在', error)
+          activeTabRef.current = null
+        }
+      }
+      // 新会话没有旧引用，直接放入只读引用块
+      setPageQuote({ text: request.text, imageUrls: request.imageUrls })
+      window.requestAnimationFrame(() => {
+        composerRef.current?.focus()
+      })
+    } catch (error) {
+      console.warn('[sidepanel] 新会话插入选中内容失败', error)
+    }
+  }
+
+  // 排队中的选中内容：等面板初始化完成且空闲后再新建会话
+  useEffect(() => {
+    if (!queuedSelection) return
+    if (!historyLoaded || loading || generating) return
+    const request = queuedSelection
+    queuedSelectionRef.current = null
+    setQueuedSelection(null)
+    void startQueuedSelection(request)
+  }, [queuedSelection, historyLoaded, loading, generating])
+
   // 切换模型：记住该供应商上次的选择并切成默认供应商，storage 监听器会刷新当前 provider
   function handleModelSelect(selection: ModelSelection) {
     const target = providers.find((item) => item.id === selection.providerId)
@@ -2278,7 +2430,7 @@ export default function App() {
     Boolean(provider) &&
     Boolean(activeModel) &&
     Boolean(activeSessionId) &&
-    (input.trim().length > 0 || draftImages.length > 0) &&
+    (input.trim().length > 0 || draftImages.length > 0 || pageQuote !== null) &&
     !generating
 
   // —— 顶部 HUD / 底部上下文条所需的派生值
@@ -2720,6 +2872,7 @@ export default function App() {
                         status={message.status}
                         error={message.error}
                         images={message.images}
+                        quote={message.quote}
                         onEdit={handleEditMessage}
                       />
                     )}
@@ -2961,6 +3114,16 @@ export default function App() {
                       </button>
                     )
                   })}
+                </div>
+              )}
+              {pageQuote && (
+                <div
+                  style={{
+                    padding: '6px 8px',
+                    borderBottom: `1px solid ${color.borderMuted}`,
+                  }}
+                >
+                  <PageQuoteBlock quote={pageQuote} onRemove={clearPageQuote} />
                 </div>
               )}
               {draftImages.length > 0 && (
@@ -3600,6 +3763,7 @@ function toUiMessage(record: SessionMessageRecord): UiMessage {
     taskId: record.taskId,
     kind: record.kind,
     images: record.images,
+    quote: record.quote,
   }
 }
 
