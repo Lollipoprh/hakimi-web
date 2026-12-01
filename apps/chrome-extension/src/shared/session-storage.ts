@@ -192,6 +192,99 @@ export async function updateSessionMessageImages(
 }
 
 
+export interface SessionRemovalResult {
+  /** 删除并修复后的会话记录；会话不存在时为 null */
+  session: SessionRecord | null
+  /** 摘要游标落在被删消息上，摘要已一并清空 */
+  digestCleared: boolean
+}
+
+export interface SessionRemovalOptions {
+  /**
+   * 被删用户消息原本会生成的自动标题。
+   * 只有会话标题恰好是它时才重置，避免覆盖用户手动改过的会话名。
+   */
+  autoTitle?: string
+}
+
+/**
+ * 计算删除消息后的会话记录：重算消息数、修复摘要游标、必要时恢复默认标题。
+ * 抽成纯函数便于单测；调用方保证 remaining 已排除被删消息。
+ */
+export function planSessionRemoval(
+  session: SessionRecord,
+  remaining: readonly SessionMessageRecord[],
+  deletedIds: ReadonlySet<string>,
+  options: SessionRemovalOptions = {},
+): SessionRecord {
+  const next: SessionRecord = { ...session, messageCount: remaining.length }
+  if (session.digestThroughMessageId && deletedIds.has(session.digestThroughMessageId)) {
+    next.digest = undefined
+    next.digestTokens = undefined
+    next.compactedAt = undefined
+    next.digestThroughMessageId = undefined
+  }
+  if (
+    !remaining.some((message) => message.role === 'user') &&
+    options.autoTitle !== undefined &&
+    session.title === options.autoTitle
+  ) {
+    next.title = DEFAULT_SESSION_TITLE
+  }
+  return next
+}
+
+/**
+ * 批量删除消息并修复会话元数据。
+ *
+ * 撤销整轮对话与「重新生成」共用。删掉的消息可能正好是摘要游标：
+ * 摘要覆盖的是游标及更早的内容，游标没了就必须清空摘要，
+ * 否则下一轮会把摘要和它已经覆盖过的历史一起发给模型。
+ * 被删消息如果决定了自动标题，也在会话里没有用户消息时恢复默认标题。
+ */
+export async function deleteSessionMessages(
+  sessionId: string,
+  messageIds: readonly string[],
+  options: SessionRemovalOptions = {},
+): Promise<SessionRemovalResult> {
+  if (messageIds.length === 0) {
+    return { session: await getSession(sessionId), digestCleared: false }
+  }
+
+  const db = await openLocalDb()
+  const ids = new Set(messageIds)
+  const tx = db.transaction([SESSION_STORE, MESSAGE_STORE], 'readwrite')
+  const sessionStore = tx.objectStore(SESSION_STORE)
+  const messageStore = tx.objectStore(MESSAGE_STORE)
+
+  const session = await requestResult<SessionRecord | undefined>(
+    sessionStore.get(sessionId) as IDBRequest<SessionRecord | undefined>,
+  )
+  for (const messageId of ids) messageStore.delete(messageId)
+
+  // 同一个事务里的读取能看到上面的删除，用剩余消息重算计数，
+  // 比逐条减一更耐得住「记录本来就不存在」的情况
+  const remaining = await requestResult<SessionMessageRecord[]>(
+    messageStore.index(MESSAGE_SESSION_INDEX).getAll(
+      IDBKeyRange.only(sessionId),
+    ) as IDBRequest<SessionMessageRecord[]>,
+  )
+
+  const digestCleared = Boolean(
+    session?.digestThroughMessageId && ids.has(session.digestThroughMessageId),
+  )
+
+  let updated: SessionRecord | null = session ?? null
+  if (session) {
+    const next = planSessionRemoval(session, remaining, ids, options)
+    sessionStore.put(next)
+    updated = next
+  }
+
+  await txDone(tx)
+  return { session: updated, digestCleared }
+}
+
 /**
  * 删除单条消息并同步消息计数。
  * 目前只用于「重新生成」：把上一次的回答从会话里去掉，再重跑同一个问题。
@@ -200,30 +293,7 @@ export async function deleteSessionMessage(
   sessionId: string,
   messageId: string,
 ): Promise<void> {
-  const db = await openLocalDb()
-  const tx = db.transaction([SESSION_STORE, MESSAGE_STORE], 'readwrite')
-  const sessionStore = tx.objectStore(SESSION_STORE)
-  const messageStore = tx.objectStore(MESSAGE_STORE)
-
-  const session = await requestResult<SessionRecord | undefined>(
-    sessionStore.get(sessionId) as IDBRequest<SessionRecord | undefined>,
-  )
-  const existing = await requestResult<SessionMessageRecord | undefined>(
-    messageStore.get(messageId) as IDBRequest<SessionMessageRecord | undefined>,
-  )
-  if (!existing) {
-    await txDone(tx)
-    return
-  }
-
-  messageStore.delete(messageId)
-  if (session) {
-    sessionStore.put({
-      ...session,
-      messageCount: Math.max(0, session.messageCount - 1),
-    })
-  }
-  await txDone(tx)
+  await deleteSessionMessages(sessionId, [messageId])
 }
 
 /**
@@ -464,4 +534,13 @@ function deriveTitle(text: string): string {
   return collapsed.length > TITLE_MAX_CHARS
     ? `${collapsed.slice(0, TITLE_MAX_CHARS)}…`
     : collapsed
+}
+
+/**
+ * 用户消息自动生成的会话标题。
+ * 撤销把最后一轮（也是唯一一轮）删空时，用它判断标题是不是自动来的：
+ * 手动改过的标题不该被撤销顺手覆盖掉。
+ */
+export function deriveSessionTitle(text: string): string {
+  return deriveTitle(text)
 }

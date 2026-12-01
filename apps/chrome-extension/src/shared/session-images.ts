@@ -148,6 +148,23 @@ export async function enforceSessionImageLimit(sessionId: string, limit: number)
   }
 }
 
+/**
+ * 删除若干条消息名下的图片（原图 + 缩略图记录）。
+ * 撤销一轮对话时调用：消息删了但媒体仓还留着原图，会一直占着会话上限与空间。
+ */
+export async function deleteImagesForMessages(
+  sessionId: string,
+  messageIds: ReadonlySet<string>,
+): Promise<void> {
+  if (messageIds.size === 0) return
+  const records = await listSessionMedia(sessionId)
+  for (const record of records) {
+    if (record.messageId && messageIds.has(record.messageId)) {
+      await deleteSavedMediaRecord(record.id)
+    }
+  }
+}
+
 /** 读原图 data URL；已被清理时返回 null，由调用方降级成文字占位 */
 export async function loadImageDataUrl(id: string): Promise<string | null> {
   if (!id) return null

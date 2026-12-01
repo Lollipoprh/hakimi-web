@@ -438,6 +438,16 @@ export async function listTaskSteps(taskId: string): Promise<LogStepRecord[]> {
   return records.sort((a, b) => a.createdAt - b.createdAt || (a.id ?? 0) - (b.id ?? 0))
 }
 
+/**
+ * 删除单个任务及其步骤。
+ * 撤销一轮对话时调用：任务记录本身也是上下文的一部分（记忆块会注入
+ * 非正常结束的 run），只删消息不删账本等于没撤干净。
+ */
+export async function deleteTask(taskId: string): Promise<void> {
+  const db = await openLocalDb()
+  await deleteTaskWithSteps(db, taskId)
+}
+
 /** 删除会话时一并清理它的任务日志，避免留下无法从界面访问的孤儿数据 */
 export async function deleteTasksForSession(sessionId: string): Promise<void> {
   const db = await openLocalDb()

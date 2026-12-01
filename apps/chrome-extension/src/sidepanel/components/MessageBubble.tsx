@@ -21,6 +21,8 @@ export interface MessageBubbleProps {
   quote?: SelectionQuote
   /** 用户消息：把内容放回输入框继续编辑（不删除历史） */
   onEdit?: (content: string, quote?: SelectionQuote) => void
+  /** 用户消息：撤销这一轮；只在最后一轮且空闲时由会话提供 */
+  onUndo?: () => void
 }
 
 export function MessageBubble({
@@ -31,6 +33,7 @@ export function MessageBubble({
   images,
   quote,
   onEdit,
+  onUndo,
 }: MessageBubbleProps) {
   const { t } = useI18n()
   const isUser = role === 'user'
@@ -83,6 +86,30 @@ export function MessageBubble({
       </span>
     ) : null
 
+  // 撤销键固定在气泡左侧的空白里：绝对定位，不占气泡宽度，
+  // 因此回复结束时按钮出现不会让气泡突然变窄。引用块没有气泡时挂在引用块旁边。
+  const undoButton =
+    isUser && onUndo ? (
+      <span
+        className="msg-undo"
+        style={{
+          position: 'absolute',
+          right: 'calc(100% + 2px)',
+          top: '50%',
+          transform: 'translateY(-50%)',
+          display: 'flex',
+        }}
+      >
+        <IconButton
+          icon="undo"
+          size="xs"
+          label={t('message.undo')}
+          tooltipPlacement="top"
+          onClick={onUndo}
+        />
+      </span>
+    ) : null
+
   return (
     <div
       className="msg-row"
@@ -95,34 +122,38 @@ export function MessageBubble({
       }}
     >
       {isUser && quote && (
-        <div style={{ width: '100%', marginBottom: space.xs }}>
+        <div style={{ position: 'relative', width: '100%', marginBottom: space.xs }}>
+          {!showBubble && undoButton}
           <PageQuoteBlock quote={quote} />
         </div>
       )}
 
       {showBubble && (
-        <div
-          style={bubble}
-          // 流式回复持续追加文本：声明为 polite 区域，读屏会在停顿处播报增量
-          aria-live={status === 'streaming' ? 'polite' : undefined}
-          aria-busy={status === 'streaming' ? true : undefined}
-        >
-          {isUser && images && images.length > 0 && <MessageImages images={images} />}
-          {isUser ? content : <Markdown source={content} trailing={streamingCaret} tableSurface={bubbleSurface} />}
-          {!isUser && images && images.length > 0 && <MessageImages images={images} />}
-          {status === 'streaming' &&
-            !content && <span style={{ color: color.textFaint }}>{t('message.generating')}</span>}
-          {status === 'cancelled' && (
-            <span style={{ color: color.textFaint, fontSize: fontSize.xs }}>
-              {t('message.cancelled')}
-            </span>
-          )}
-          {status === 'error' && (
-            <span style={{ color: color.danger, fontSize: fontSize.xs }}>
-              {content ? ' ' : ''}
-              {error ?? t('message.failed')}
-            </span>
-          )}
+        <div style={{ position: 'relative', maxWidth: '100%', minWidth: 0 }}>
+          {undoButton}
+          <div
+            style={bubble}
+            // 流式回复持续追加文本：声明为 polite 区域，读屏会在停顿处播报增量
+            aria-live={status === 'streaming' ? 'polite' : undefined}
+            aria-busy={status === 'streaming' ? true : undefined}
+          >
+            {isUser && images && images.length > 0 && <MessageImages images={images} />}
+            {isUser ? content : <Markdown source={content} trailing={streamingCaret} tableSurface={bubbleSurface} />}
+            {!isUser && images && images.length > 0 && <MessageImages images={images} />}
+            {status === 'streaming' &&
+              !content && <span style={{ color: color.textFaint }}>{t('message.generating')}</span>}
+            {status === 'cancelled' && (
+              <span style={{ color: color.textFaint, fontSize: fontSize.xs }}>
+                {t('message.cancelled')}
+              </span>
+            )}
+            {status === 'error' && (
+              <span style={{ color: color.danger, fontSize: fontSize.xs }}>
+                {content ? ' ' : ''}
+                {error ?? t('message.failed')}
+              </span>
+            )}
+          </div>
         </div>
       )}
 

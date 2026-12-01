@@ -349,6 +349,11 @@ const zh = {
   'message.copy': '复制',
   'message.copied': '已复制',
   'message.edit': '编辑并重发',
+  'message.undo': '撤销这轮对话',
+  'message.undoConfirm':
+    '将删除这条提问、它对应的回答、执行记录与图片，并从后续对话上下文中移除。页面上的操作和已下载的文件不会回滚。此操作不可撤销。输入框没有草稿时，原文会自动放回输入框。',
+  'message.undoFailed': '撤销失败，请重试。',
+  'message.undoCleanupFailed': '对话已撤销，但部分执行记录或图片未能清理，刷新后请检查。',
   'message.openImage': '查看大图',
   'message.imageMissing': '原图已从本机清理，当前显示缩略图',
 
@@ -778,6 +783,12 @@ const en: Record<MessageKey, string> = {
   'message.copy': 'Copy',
   'message.copied': 'Copied',
   'message.edit': 'Edit and resend',
+  'message.undo': 'Undo this turn',
+  'message.undoConfirm':
+    'This deletes your prompt, its reply, the run log and images from this session and from future context. Page actions and downloaded files are not rolled back. This cannot be undone. The prompt text is restored to the composer when the composer has no draft.',
+  'message.undoFailed': 'Undo failed. Please try again.',
+  'message.undoCleanupFailed':
+    'The turn was removed, but some run logs or images could not be cleaned up. Refresh to check.',
   'message.openImage': 'Open image',
   'message.imageMissing': 'The original was removed from this device; showing the thumbnail',
 

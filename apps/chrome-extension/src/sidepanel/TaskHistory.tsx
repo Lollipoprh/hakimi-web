@@ -43,6 +43,8 @@ interface TaskHistoryProps {
   autoExpandActive?: boolean
   /** 门控开关变化时回调，由父组件写入 storage */
   onAutoExpandChange?: (value: boolean) => void
+  /** 外部删除了任务（例如撤销一轮对话）时递增，触发重新读取 */
+  refreshToken?: number
 }
 
 interface StepView {
@@ -76,6 +78,7 @@ export default function TaskHistory({
   autoExpand = true,
   autoExpandActive = false,
   onAutoExpandChange,
+  refreshToken = 0,
 }: TaskHistoryProps) {
   const { t } = useI18n()
   const [tasks, setTasks] = useState<LogTaskRecord[]>([])
@@ -104,7 +107,7 @@ export default function TaskHistory({
     setExpandedTaskId(null)
     setStepView(null)
     void loadTasks()
-  }, [loadTasks])
+  }, [loadTasks, refreshToken])
 
   const handleToggle = async (taskId: string) => {
     if (expandedTaskId === taskId) {

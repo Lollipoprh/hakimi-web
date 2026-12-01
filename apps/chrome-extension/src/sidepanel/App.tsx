@@ -43,7 +43,11 @@ import {
   remainingImageSlots,
   type PreparedImage,
 } from '../shared/image-pipeline'
-import { persistMessageImages, toEphemeralImage } from '../shared/session-images'
+import {
+  deleteImagesForMessages,
+  persistMessageImages,
+  toEphemeralImage,
+} from '../shared/session-images'
 import { buildHistoryMessages, buildUserContent, prepareAssistantImages } from './chat-images'
 import { createOfficeTools } from './office-tools'
 import { createOfficeWriteTools } from './office-write-tools'
@@ -54,6 +58,8 @@ import {
   createSession,
   deleteSession,
   deleteSessionMessage,
+  deleteSessionMessages,
+  deriveSessionTitle,
   ensureSessions,
   getSession,
   listSessions,
@@ -75,6 +81,7 @@ import { createBrowserTransport } from '../shared/browser-transport'
 import { useI18n } from '../shared/useI18n'
 import {
   deleteTasksForSession,
+  deleteTask,
   finishTask,
   listSessionTasks,
   markInterruptedTasks,
@@ -127,6 +134,7 @@ import { RunBlock } from './components/RunBlock'
 import { SessionMenu } from './components/SessionMenu'
 import { UsageMeter } from './components/UsageMeter'
 import { loadSessionMemory } from './memory-assembly'
+import { findUndoableTurn } from './turn-undo'
 import {
   SLASH_COMMANDS,
   parseSlashCommand,
@@ -349,6 +357,12 @@ export default function App() {
   const regionRequestRef = useRef<string | null>(null)
   const regionTimeoutRef = useRef<number | null>(null)
   const [generating, setGenerating] = useState(false)
+  // 正在发送（含发送前的权限、图片落盘、历史装配等准备阶段）。
+  // 比 generating 更早置位：撤销键在这段时间里必须不可用，
+  // 否则会把新一轮正在装配进请求的上一轮删掉。
+  const [sending, setSending] = useState(false)
+  // 撤销正在执行：删除与本地清理完成前先收起撤销键，避免重复弹确认框
+  const [undoing, setUndoing] = useState(false)
   // `/` 指令补全：Esc 关闭后保持关闭，直到输入再次变化
   const [slashMenuDismissed, setSlashMenuDismissed] = useState(false)
   const [slashActiveIndex, setSlashActiveIndex] = useState(0)
@@ -376,6 +390,8 @@ export default function App() {
   } | null>(null)
   // 当前会话的任务摘要（taskId → 记录），给运行块提供步数与耗时
   const [sessionTasks, setSessionTasks] = useState<Record<string, LogTaskRecord>>({})
+  // 任务记录面板的重新读取信号：撤销删掉任务后让可见列表立即同步
+  const [historyRefreshToken, setHistoryRefreshToken] = useState(0)
   // 重命名会话的草稿；非 null 表示对话框打开
   const [renameDraft, setRenameDraft] = useState<string | null>(null)
   // 刚从任务记录定位过来的运行：短暂高亮对应消息
@@ -454,6 +470,12 @@ export default function App() {
   const [dragActive, setDragActive] = useState(false)
 
   const abortRef = useRef<AbortController | null>(null)
+  // 发送与撤销互斥：两个入口都在同步阶段置位，避免「确认框刚关掉就按回车」的竞态
+  const sendInFlightRef = useRef(false)
+  const undoInFlightRef = useRef(false)
+  // 本轮消息与任务落盘完成的承诺：撤销必须等它 resolve，
+  // 否则 finally 里迟到的 appendSessionMessage 会把刚删掉的消息写回来
+  const turnWriteRef = useRef<Promise<void> | null>(null)
   const bottomRef = useRef<HTMLDivElement | null>(null)
   const composerRef = useRef<HTMLTextAreaElement | null>(null)
   const confirmResolverRef = useRef<((result: ConfirmationResult) => void) | null>(null)
@@ -954,6 +976,102 @@ export default function App() {
     [generating, messages],
   )
 
+  /**
+   * 撤销最后一轮对话。
+   * 「上下文」不只是界面上的气泡：消息记录、任务账本（记忆块会注入非正常结束的
+   * run）、摘要游标、图片仓和检查点都要一起清掉，下一轮请求才算真的没受影响。
+   */
+  const handleUndoLastTurn = useCallback(async () => {
+    const sessionId = activeSessionId
+    if (!sessionId || generating || sending || undoing || !historyLoaded) return
+    const target = findUndoableTurn(messages)
+    if (!target) return
+
+    const confirmed = await confirm({
+      title: t('message.undo'),
+      message: t('message.undoConfirm'),
+      confirmLabel: t('message.undo'),
+      confirmVariant: 'danger',
+    })
+    if (!confirmed) return
+    // 确认框打开期间可能已经开始新一轮；再检查一次
+    if (generating || sendInFlightRef.current || undoInFlightRef.current) return
+    undoInFlightRef.current = true
+    setUndoing(true)
+
+    const removedIds = new Set(target.removedIds)
+    // 输入框已有草稿时不覆盖：正在写的新内容（含图片、页面引用）比旧提问更值得保留
+    const restoreDraft =
+      input.trim().length === 0 && draftImages.length === 0 && pageQuote === null
+    try {
+      // 等本轮消息与任务收尾落盘，避免删除被迟到的写入覆盖
+      if (turnWriteRef.current) await turnWriteRef.current
+
+      const removal = await deleteSessionMessages(sessionId, target.removedIds, {
+        autoTitle: deriveSessionTitle(target.user.content),
+      })
+
+      // 消息已经从库里删掉：先把界面切到撤销后的状态，附属清理失败时
+      // 也不能把旧消息继续留在屏幕上
+      const remaining = messages.filter((message) => !removedIds.has(message.id))
+      setMessages((prev) => prev.filter((message) => !removedIds.has(message.id)))
+      setInterruptedCheckpoint(null)
+      if (focusedRunId && target.taskIds.includes(focusedRunId)) setFocusedRunId(null)
+      if (restoreDraft) {
+        setInput(target.user.content)
+        setPageQuote(target.user.quote ?? null)
+        window.setTimeout(() => composerRef.current?.focus(), 0)
+      }
+
+      // 上下文占用条立即回落到撤销后的真实值；累计 token 是真实花费，不扣减
+      const nextContext = estimateSessionContextTokens(remaining, removal.session)
+      setContextTokens(nextContext)
+
+      // 任务账本决定下一轮记忆块，图片与检查点属于残留数据；
+      // 单项失败不影响已经完成的撤销，记录并提示即可
+      const cleanups = await Promise.allSettled([
+        ...target.taskIds.map((taskId) => deleteTask(taskId)),
+        deleteImagesForMessages(sessionId, removedIds),
+        clearAgentCheckpoint(),
+      ])
+      const cleanupFailed = cleanups.some((result) => result.status === 'rejected')
+      if (cleanupFailed) {
+        console.warn('[session] 撤销后清理附属数据失败', cleanups)
+        setBanner(t('message.undoCleanupFailed'))
+      }
+
+      try {
+        await saveSessionContextTokens(sessionId, nextContext)
+      } catch (error) {
+        console.warn('[session] 写入上下文占用失败', error)
+      }
+      await refreshSessions()
+      void refreshSessionTasks(sessionId)
+      // 任务记录面板如果正开着，立即丢掉已删除的运行卡片
+      setHistoryRefreshToken((token) => token + 1)
+    } catch (error) {
+      console.warn('[session] 撤销上一轮失败', error)
+      setBanner(t('message.undoFailed'))
+    } finally {
+      undoInFlightRef.current = false
+      setUndoing(false)
+    }
+  }, [
+    activeSessionId,
+    generating,
+    sending,
+    undoing,
+    historyLoaded,
+    messages,
+    input,
+    draftImages,
+    pageQuote,
+    focusedRunId,
+    refreshSessions,
+    refreshSessionTasks,
+    t,
+  ])
+
   /** 继续上次被中断的任务：清掉检查点，把「继续」指令当作新一轮发送 */
   const handleResumeInterrupted = useCallback(async () => {
     if (generating) return
@@ -1299,11 +1417,33 @@ export default function App() {
   }
 
   /**
+   * 发送入口：先同步占住「发送中」标记，再进真正的发送流程。
+   * 准备阶段（申请权限、图片落盘、装配历史）都在 generating 置位之前，
+   * 没有这个标记时撤销键会在这段时间里可点，把正要进入请求的上一轮删掉。
+   */
+  async function handleSend(
+    textOverride?: string,
+    sessionOverride?: string,
+    historyOverride?: UiMessage[],
+    retry?: { assistantId: string },
+  ): Promise<void> {
+    if (sendInFlightRef.current || undoInFlightRef.current) return
+    sendInFlightRef.current = true
+    setSending(true)
+    try {
+      await runSend(textOverride, sessionOverride, historyOverride, retry)
+    } finally {
+      sendInFlightRef.current = false
+      setSending(false)
+    }
+  }
+
+  /**
    * 发送一轮任务。
    * retry 存在时表示「重新生成」：沿用那条回答对应的用户消息，
    * 把旧回答从会话里移除后重跑，不再追加一条重复的用户消息。
    */
-  async function handleSend(
+  async function runSend(
     textOverride?: string,
     sessionOverride?: string,
     historyOverride?: UiMessage[],
@@ -1678,22 +1818,26 @@ export default function App() {
       { role: 'user', content: userContent },
     ]
 
-    // 用户消息立即落盘；助手消息等结束后一次性写入，流式中间态不入库
+    // 用户消息立即落盘；助手消息等结束后一次性写入，流式中间态不入库。
+    // pendingWrites 记录本轮全部落盘任务，撤销要等它们结束再删。
+    const pendingWrites: Promise<unknown>[] = []
     if (!retryUser) {
-      void appendSessionMessage(sessionId, {
-        id: userMessage.id,
-        sessionId,
-        role: 'user',
-        content: userMessage.content,
-        status: 'complete',
-        createdAt: userMessage.createdAt,
-        ...(mediaLimits.images > 0 && userMessage.images?.length
-          ? { images: userMessage.images }
-          : {}),
-        ...(pendingQuote ? { quote: pendingQuote } : {}),
-      })
-        .then(() => refreshSessions())
-        .catch((error: unknown) => console.warn('[session] 用户消息落盘失败', error))
+      pendingWrites.push(
+        appendSessionMessage(sessionId, {
+          id: userMessage.id,
+          sessionId,
+          role: 'user',
+          content: userMessage.content,
+          status: 'complete',
+          createdAt: userMessage.createdAt,
+          ...(mediaLimits.images > 0 && userMessage.images?.length
+            ? { images: userMessage.images }
+            : {}),
+          ...(pendingQuote ? { quote: pendingQuote } : {}),
+        })
+          .then(() => refreshSessions())
+          .catch((error: unknown) => console.warn('[session] 用户消息落盘失败', error)),
+      )
     }
 
     const taskStartPromise = recordTaskStart({
@@ -2023,6 +2167,12 @@ export default function App() {
       finalize(cancelled ? 'cancelled' : 'error', message)
       if (!cancelled) setBanner(message)
     } finally {
+      // generating 一置 false 撤销键就可见；先把「本轮落盘完成」的承诺挂上，
+      // 撤销会 await 它，保证删除一定晚于用户/助手消息与任务收尾的写入。
+      let resolveWrites!: () => void
+      turnWriteRef.current = new Promise<void>((resolve) => {
+        resolveWrites = resolve
+      })
       setGenerating(false)
       abortRef.current = null
       confirmResolverRef.current = null
@@ -2081,30 +2231,37 @@ export default function App() {
         assistantStatus !== 'streaming' &&
         (assistantContent || assistantError || assistantImages.length > 0)
       ) {
-        void appendSessionMessage(sessionId, {
-          id: assistantId,
-          sessionId,
-          role: 'assistant',
-          content: assistantContent,
-          status: assistantStatus,
-          createdAt: assistantMessage.createdAt,
-          error: assistantError,
-          taskId,
-          ...(mediaLimits.images > 0 && assistantImages.length > 0
-            ? { images: assistantImages }
-            : {}),
-        })
-          .then(() => refreshSessions())
-          .catch((error: unknown) => console.warn('[session] 助手消息落盘失败', error))
+        pendingWrites.push(
+          appendSessionMessage(sessionId, {
+            id: assistantId,
+            sessionId,
+            role: 'assistant',
+            content: assistantContent,
+            status: assistantStatus,
+            createdAt: assistantMessage.createdAt,
+            error: assistantError,
+            taskId,
+            ...(mediaLimits.images > 0 && assistantImages.length > 0
+              ? { images: assistantImages }
+              : {}),
+          })
+            .then(() => refreshSessions())
+            .catch((error: unknown) => console.warn('[session] 助手消息落盘失败', error)),
+        )
       }
       // 等任务记录创建完成再写最终状态，避免读到尚未落盘的任务
-      void taskStartPromise
-        .then(() => finishTask(taskId, taskStatus, taskStopReason))
-        // 收尾后刷新任务摘要，运行块的「N 步 · X s」才能拿到最终值
-        .then(() => refreshSessionTasks(sessionId))
-        // 清理放到下一个任务队列，避免拖慢界面收尾
-        .then(() => setTimeout(() => void pruneLogs(), 0))
-        .catch((error: unknown) => console.warn('[step-log] 任务收尾失败', error))
+      pendingWrites.push(
+        taskStartPromise
+          .then(() => finishTask(taskId, taskStatus, taskStopReason))
+          // 收尾后刷新任务摘要，运行块的「N 步 · X s」才能拿到最终值
+          .then(() => refreshSessionTasks(sessionId))
+          // 清理放到下一个任务队列，避免拖慢界面收尾
+          .then(() => setTimeout(() => void pruneLogs(), 0))
+          .catch((error: unknown) => console.warn('[step-log] 任务收尾失败', error)),
+      )
+
+      // 写入全部发起后才放行撤销；任何一项失败都不影响撤销可用
+      void Promise.allSettled(pendingWrites).then(() => resolveWrites())
     }
   }
 
@@ -2477,6 +2634,11 @@ export default function App() {
     () => new Set(messages.map((message) => message.taskId).filter(Boolean) as string[]),
     [messages],
   )
+
+  // 撤销只对最后一轮开放：删掉更早的轮次后，后面的消息会引用一个不存在的提问。
+  // sending 覆盖 generating 置位前的准备阶段，撤销键在发送期间必须不可点。
+  const undoableTurn = findUndoableTurn(messages)
+  const canUndo = !generating && !sending && !undoing && historyLoaded && undoableTurn !== null
 
   // 命令面板动作：每次渲染重建，保证其中的 handleSend / handleSwitchSession 用的是最新状态
   const paletteActions: PaletteAction[] = [
@@ -2874,6 +3036,11 @@ export default function App() {
                         images={message.images}
                         quote={message.quote}
                         onEdit={handleEditMessage}
+                        onUndo={
+                          canUndo && undoableTurn?.user.id === message.id
+                            ? () => void handleUndoLastTurn()
+                            : undefined
+                        }
                       />
                     )}
                   </div>
@@ -3535,6 +3702,7 @@ export default function App() {
                     sessionId={activeSessionId}
                     sessionTitle={activeSession?.title}
                     locatableTaskIds={locatableTaskIds}
+                    refreshToken={historyRefreshToken}
                     onLocate={handleLocateRun}
                     autoExpand={historyAutoExpand}
                     autoExpandActive={asideAlwaysVisible}
@@ -3795,6 +3963,36 @@ function estimateMessagesTokens(
     for (const part of c) if (part.type === 'text') text += part.text
     return sum + estimateTokens(text)
   }, 0)
+}
+
+/**
+ * 撤销后重算「当前上下文」占用。
+ * 装配规则与 handleSend 保持一致：跳过指令回执，按摘要游标裁掉已折叠的历史，
+ * 只计完整消息；拿不到 digestTokens 的旧摘要按正文估算。
+ */
+function estimateSessionContextTokens(
+  messages: UiMessage[],
+  session: SessionRecord | null | undefined,
+): number {
+  let visible = messages.filter((message) => message.kind !== 'notice')
+  const cursor = session?.digestThroughMessageId
+  if (cursor) {
+    const cursorIndex = visible.findIndex((message) => message.id === cursor)
+    if (cursorIndex >= 0) visible = visible.slice(cursorIndex + 1)
+  }
+  const complete = visible.filter(
+    (message) =>
+      message.status === 'complete' &&
+      (Boolean(message.content) || (message.images?.length ?? 0) > 0),
+  )
+  const digestTokens =
+    session?.digestTokens ?? (session?.digest ? estimateTokens(session.digest) : 0)
+  return (
+    estimateTokens(SYSTEM_PROMPT) +
+    TOOL_SCHEMA_TOKEN_ESTIMATE +
+    digestTokens +
+    estimateMessagesTokens(complete)
+  )
 }
 
 /** /compact 的确定性摘要只用本地时钟与固定状态词，不依赖界面语言 */
