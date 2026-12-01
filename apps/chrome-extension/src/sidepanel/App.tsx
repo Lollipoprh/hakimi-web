@@ -82,6 +82,7 @@ import {
   pruneLogs,
   recordStep,
   recordTaskStart,
+  repairCompletedTasks,
   type LogTaskRecord,
   type LogTaskStatus,
 } from '../shared/step-log-storage'
@@ -474,6 +475,10 @@ export default function App() {
     void (async () => {
       try {
         await markInterruptedTasks()
+        const repaired = await repairCompletedTasks()
+        if (repaired > 0) {
+          console.info(`[step-log] 修复 ${repaired} 个被误标为 completed 的失败任务`)
+        }
         await pruneLogs()
       } catch (error) {
         console.warn('[step-log] 日志收尾失败', error)
@@ -1859,14 +1864,18 @@ export default function App() {
           }
         }
 
-        taskStatus =
-          result.stopReason === 'completed'
-            ? 'completed'
-            : result.stopReason === 'round_limit'
-              ? 'round_limit'
-              : result.stopReason === 'cancelled'
-                ? 'cancelled'
-                : 'failed'
+        // stopReason 只反映 loop 是否正常结束；工具全部失败时也要如实标记 failed，
+        // 否则 RunBlock 的执行记录头会显示"成功 N 条"，掩盖实际失败。
+        if (result.stopReason === 'completed') {
+          const logs = result.logs
+          taskStatus = logs.length > 0 && logs.every((l) => !l.ok) ? 'failed' : 'completed'
+        } else if (result.stopReason === 'round_limit') {
+          taskStatus = 'round_limit'
+        } else if (result.stopReason === 'cancelled') {
+          taskStatus = 'cancelled'
+        } else {
+          taskStatus = 'failed'
+        }
         taskStopReason = result.stopReason
 
         // 非流式时没有增量回调，直接用最终文本回填

@@ -355,6 +355,8 @@ const zh = {
   'run.loading': '读取步骤…',
   'run.empty': '这一轮没有记录到工具调用',
   'run.toggle': '展开或收起执行记录',
+  'run.mixSuccess': '成功 {count}',
+  'run.mixError': '失败 {count}',
 
   'picker.switchModel': '切换供应商模型',
   'picker.selectModel': '选择模型',
@@ -773,6 +775,8 @@ const en: Record<MessageKey, string> = {
   'run.loading': 'Loading steps…',
   'run.empty': 'No tool calls were recorded in this run',
   'run.toggle': 'Expand or collapse the run log',
+  'run.mixSuccess': '{count} done',
+  'run.mixError': '{count} failed',
 
   'picker.switchModel': 'Switch provider model',
   'picker.selectModel': 'Select model',
