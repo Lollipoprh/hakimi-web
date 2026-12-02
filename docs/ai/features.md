@@ -194,6 +194,18 @@ Use these product terms to find files and symbols. Line numbers belong in the ge
 - Site permissions: `apps/chrome-extension/src/shared/permissions.ts`
 - Manifest: `apps/chrome-extension/manifest.config.ts`
 
+## Network request capture and active HTTP requests
+
+- Shared contract: `apps/chrome-extension/src/shared/network-types.ts` (`CapturedRequest`, `HttpToolResult`, `MAX_HTTP_RESPONSE_BYTES`, `HTTP_STREAM_DEADLINE_MS`, `NETWORK_CAPTURE_ENABLED_KEY`)
+- URL/target helpers: `apps/chrome-extension/src/shared/network-url.ts` (`isPrivateHostname`, `describeTargetRisk`) and `apps/chrome-extension/src/shared/image-magic.ts` (`sniffImageMime`, shared by page-media fetch and `http_request`)
+- Capture: `apps/chrome-extension/src/background/network-capture.ts` (`installNetworkCapture`, `NetworkCapture`, `redactUrl`) — `chrome.webRequest` `onBeforeRequest` / `onCompleted` / `onErrorOccurred` build one record per request (URL, method, resource type, status, Content-Length, duration, failure). Handlers return on the first line while the user's capture switch is off, so nothing new is recorded but the old history stays queryable. URLs are redacted at capture time (`token`, `api_key`, `signature`, `password`, … become `***`), each tab keeps the newest 200 records (2000 overall), writes are debounced into `chrome.storage.session` for Service Worker restarts, and `chrome.tabs.onRemoved` drops that tab's buffer.
+- Active requests: `apps/chrome-extension/src/background/http-executor.ts` (`parseHttpRequestArgs`, `executeHttpRequest`, `classifyResponseBody`, `suggestedFileName`) — http/https only, origin permission check through `chrome.permissions.contains`, `credentials: 'omit'` unless the user chose cookies, manual stream read with 30 MB / 120 s caps, then three-way branching: text (500 KB, truncated with a visible marker), image (magic-byte verified and stored in the session media store), other binaries (base64 back to the Side Panel, which saves them to the download folder because MV3 Service Workers cannot create blob URLs).
+- Tools: `apps/chrome-extension/src/sidepanel/tools/network-tools.ts` (`createNetworkTools`) — `list_captured_requests` is read-only and returns metadata only; `http_request` is `requiresConfirmation` + `alwaysConfirm`, with `allow` / `allow_with_cookie` choices so the confirmation bar decides whether cookies are attached regardless of what the model asked for.
+- Routing: `apps/chrome-extension/src/background/index.ts` (`handleNetworkMessage`) accepts only extension pages; `NETWORK_HTTP_ABORT` aborts an in-flight request when the task is cancelled.
+- Gate UI: the composer "运行策略" menu holds two independent groups (execution permission, network capture); toggling capture writes `networkCaptureEnabled` to `chrome.storage.local` and notifies the Service Worker immediately.
+- Context budget: `packages/agent-core/src/loop.ts` (`TOOL_CONTENT_LIMITS`) gives `http_request` 24k and `list_captured_requests` 16k characters, so API payloads and request lists survive the generic 8k tool-result truncation.
+- P0 limits: capture is metadata only (`chrome.webRequest` cannot read response bodies), it must be enabled before the request happens, downloaded files are listed as session artifacts (with the folder shortcut) but are not bound back to the session, so `read_file` cannot open them, and captured images do not enter the model's visual context automatically.
+
 ## Confirmation, checkpoints, and recovery
 
 - Types: `packages/agent-core/src/types.ts` (`ConfirmationRequest`, `AgentCheckpoint`)

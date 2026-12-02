@@ -17,6 +17,8 @@ export default defineManifest({
   // 权限：sidePanel 侧边栏、storage 存储配置、tabs 标签页访问、scripting 注入脚本、activeTab 当前标签页
   // downloads：供 download_file 工具把模型产出的文本另存到系统下载目录（无需用户绑定文件）
   // contextMenus：右键「翻译当前页面」与「添加到 Web Chat Helper」入口
+  // webRequest：用户显式开启「网络采集」后观察页面已发出的请求元数据（URL/方法/状态码/耗时）；
+  //   只观察不拦截，关闭时不记录任何数据，也不读取请求头、Cookie 或响应体
   permissions: [
     'sidePanel',
     'storage',
@@ -25,6 +27,7 @@ export default defineManifest({
     'activeTab',
     'downloads',
     'contextMenus',
+    'webRequest',
   ],
 
   // 全站 https 访问权限：加载扩展即授予，任务中不再逐个站点弹窗授权。

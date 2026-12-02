@@ -51,6 +51,17 @@ export const MESSAGE_TYPES = {
   // 媒体字节抓取（Side Panel -> Service Worker）：跨域下载图片并转 data URL
   FETCH_MEDIA_BYTES: 'media:fetch_bytes',
 
+  // 网络能力（Side Panel -> Service Worker）
+  // 采集开关：Service Worker 收到后立即开始/停止写入缓冲
+  NETWORK_CAPTURE_START: 'network:capture_start',
+  NETWORK_CAPTURE_STOP: 'network:capture_stop',
+  // 查询 / 清空已捕获的请求元数据
+  NETWORK_GET_CAPTURED: 'network:get_captured',
+  NETWORK_CLEAR_CAPTURED: 'network:clear_captured',
+  // 主动发起 HTTP 请求；abort 用于任务取消时中断仍在进行的请求
+  NETWORK_HTTP_REQUEST: 'network:http_request',
+  NETWORK_HTTP_ABORT: 'network:http_abort',
+
   // 区域截图：Side Panel -> Service Worker -> Content Script，
   // Content Script 选完区域后把结果广播给 Side Panel
   START_REGION_SELECTION: 'capture:start_region',

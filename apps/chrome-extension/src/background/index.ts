@@ -18,6 +18,11 @@ import type {
 import { BROWSER_ACTION_MESSAGE_TYPES, MESSAGE_TYPES } from '../shared/index'
 import { originPatternFromUrl } from '../shared/permissions'
 import { startRegionOverlay } from './region-overlay'
+import { type CapturedResourceType } from '../shared/network-types'
+import { sniffImageMime } from '../shared/image-magic'
+import { saveMediaRecords } from '../shared/media-store'
+import { installNetworkCapture, type CaptureQuery } from './network-capture'
+import { executeHttpRequest, toBase64, type ImageSaveInput } from './http-executor'
 import {
   PENDING_TRANSLATE_REQUEST_KEY,
   TRANSLATE_PAGE_MENU_ID,
@@ -274,6 +279,10 @@ const TOOL_ERROR_CODES: readonly string[] = [
   'needs_confirmation',
 ] satisfies ToolErrorCode[]
 
+// 页面请求观察：监听器必须常驻注册（handler 首行判断开关），
+// 冷启动时由该调用恢复开关与上次会话的缓冲
+const networkCapture = installNetworkCapture()
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!isPlainObject(message) || typeof message.type !== 'string') return undefined
 
@@ -299,6 +308,15 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (sender.id !== chrome.runtime.id || sender.tab) return undefined
     const payload = isPlainObject(message.payload) ? message.payload : {}
     void captureVisibleTab(payload).then(sendResponse)
+    return true
+  }
+
+  // 网络能力：只接受扩展页面（Side Panel）发起的调用，
+  // Content Script / 网页不能自行触发采集或主动请求
+  if (isNetworkMessageType(message.type)) {
+    if (sender.id !== chrome.runtime.id || sender.tab) return undefined
+    const payload = isPlainObject(message.payload) ? message.payload : {}
+    handleNetworkMessage(message.type, payload, sendResponse)
     return true
   }
 
@@ -859,37 +877,6 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 
 const IMAGE_MAX_BYTES = 6 * 1024 * 1024
 
-const IMAGE_MIME_BY_MAGIC: Array<{ mime: string; test: (bytes: Uint8Array) => boolean }> = [
-  { mime: 'image/jpeg', test: (b) => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff },
-  {
-    mime: 'image/png',
-    test: (b) => b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47,
-  },
-  { mime: 'image/gif', test: (b) => b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46 },
-  {
-    mime: 'image/webp',
-    test: (b) =>
-      b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 &&
-      b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50,
-  },
-]
-
-function sniffImageMime(bytes: Uint8Array): string | null {
-  for (const entry of IMAGE_MIME_BY_MAGIC) {
-    if (bytes.length >= 12 && entry.test(bytes)) return entry.mime
-  }
-  return null
-}
-
-function bytesToBase64(bytes: Uint8Array): string {
-  let binary = ''
-  const chunk = 0x8000
-  for (let i = 0; i < bytes.length; i += chunk) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunk))
-  }
-  return btoa(binary)
-}
-
 interface FetchedMedia {
   /** data URL，图片管线直接可用 */
   dataUrl: string
@@ -963,7 +950,7 @@ async function fetchMediaBytes(
     )
   }
 
-  const base64 = bytesToBase64(bytes)
+  const base64 = toBase64(bytes)
   return {
     ok: true,
     data: {
@@ -978,4 +965,142 @@ async function fetchMediaBytes(
 function describeError(error: unknown): string {
   if (error instanceof Error) return error.message
   return String(error)
+}
+
+// ---------------------------------------------------------------------------
+// 网络能力：请求观察的查询/清空/开关，以及主动 HTTP 请求
+// ---------------------------------------------------------------------------
+
+/** 进行中的主动请求：取消消息据此中断 fetch */
+const pendingHttpRequests = new Map<string, AbortController>()
+
+const CAPTURED_RESOURCE_TYPES: ReadonlySet<string> = new Set<CapturedResourceType>([
+  'xhr',
+  'fetch',
+  'document',
+  'script',
+  'stylesheet',
+  'image',
+  'font',
+  'media',
+  'websocket',
+  'other',
+])
+
+function isNetworkMessageType(type: string): boolean {
+  return (
+    type === MESSAGE_TYPES.NETWORK_CAPTURE_START ||
+    type === MESSAGE_TYPES.NETWORK_CAPTURE_STOP ||
+    type === MESSAGE_TYPES.NETWORK_GET_CAPTURED ||
+    type === MESSAGE_TYPES.NETWORK_CLEAR_CAPTURED ||
+    type === MESSAGE_TYPES.NETWORK_HTTP_REQUEST ||
+    type === MESSAGE_TYPES.NETWORK_HTTP_ABORT
+  )
+}
+
+function handleNetworkMessage(
+  type: string,
+  payload: Record<string, unknown>,
+  sendResponse: (response?: unknown) => void,
+): void {
+  if (
+    type === MESSAGE_TYPES.NETWORK_CAPTURE_START ||
+    type === MESSAGE_TYPES.NETWORK_CAPTURE_STOP
+  ) {
+    const enabled = type === MESSAGE_TYPES.NETWORK_CAPTURE_START
+    networkCapture.setEnabled(enabled)
+    sendResponse({ ok: true, data: { enabled } })
+    return
+  }
+
+  if (type === MESSAGE_TYPES.NETWORK_GET_CAPTURED) {
+    sendResponse({
+      ok: true,
+      data: {
+        requests: networkCapture.list(readCaptureQuery(payload)),
+        captureEnabled: networkCapture.isEnabled(),
+      },
+    })
+    return
+  }
+
+  if (type === MESSAGE_TYPES.NETWORK_CLEAR_CAPTURED) {
+    const tabId = typeof payload.tabId === 'number' ? payload.tabId : undefined
+    sendResponse({ ok: true, data: { cleared: networkCapture.clear(tabId) } })
+    return
+  }
+
+  if (type === MESSAGE_TYPES.NETWORK_HTTP_ABORT) {
+    const requestId = typeof payload.requestId === 'string' ? payload.requestId : ''
+    const controller = requestId ? pendingHttpRequests.get(requestId) : undefined
+    controller?.abort()
+    if (requestId) pendingHttpRequests.delete(requestId)
+    sendResponse({ ok: true, data: { aborted: Boolean(controller) } })
+    return
+  }
+
+  if (type === MESSAGE_TYPES.NETWORK_HTTP_REQUEST) {
+    const requestId = typeof payload.requestId === 'string' ? payload.requestId : ''
+    if (!requestId) {
+      sendResponse({ ok: false, error: { code: 'invalid_args', message: '缺少 requestId' } })
+      return
+    }
+    const args = isPlainObject(payload.args) ? payload.args : {}
+    const controller = new AbortController()
+    pendingHttpRequests.set(requestId, controller)
+    void executeHttpRequest(args, { signal: controller.signal, saveImage: saveHttpImage })
+      .then((outcome) => {
+        if (outcome.ok) {
+          sendResponse({ ok: true, data: outcome.result })
+          return
+        }
+        sendResponse({ ok: false, error: { code: outcome.code, message: outcome.message } })
+      })
+      .catch((error) =>
+        sendResponse({ ok: false, error: { code: 'http_error', message: describeError(error) } }),
+      )
+      .finally(() => pendingHttpRequests.delete(requestId))
+  }
+}
+
+/** 采集查询参数来自 Side Panel，仍按白名单逐项收敛 */
+function readCaptureQuery(payload: Record<string, unknown>): CaptureQuery {
+  const query: CaptureQuery = {}
+  if (typeof payload.tabId === 'number' && Number.isInteger(payload.tabId)) {
+    query.tabId = payload.tabId
+  }
+  if (typeof payload.urlFilter === 'string' && payload.urlFilter.trim()) {
+    query.urlFilter = payload.urlFilter
+  }
+  if (payload.resourceType === 'api') {
+    query.resourceType = 'api'
+  } else if (
+    typeof payload.resourceType === 'string' &&
+    CAPTURED_RESOURCE_TYPES.has(payload.resourceType)
+  ) {
+    query.resourceType = payload.resourceType as CapturedResourceType
+  }
+  if (typeof payload.onlyFailed === 'boolean') query.onlyFailed = payload.onlyFailed
+  if (typeof payload.limit === 'number') query.limit = payload.limit
+  return query
+}
+
+/** 图片响应写入媒体仓；P0 只保证可被引用，不自动注入模型视觉上下文 */
+async function saveHttpImage(input: ImageSaveInput): Promise<{ mediaId: string }> {
+  if (!input.sessionId) throw new Error('缺少会话 id，无法保存图片')
+  const dataUrl = `data:${input.mimeType};base64,${toBase64(input.bytes)}`
+  const [record] = await saveMediaRecords([
+    {
+      sessionId: input.sessionId,
+      kind: 'image',
+      mimeType: input.mimeType,
+      dataUrl,
+      source: 'tool',
+      name: input.name,
+      label: input.url,
+      bytes: input.bytes.byteLength,
+    },
+  ])
+  if (!record) throw new Error('媒体仓没有返回记录')
+  return { mediaId: record.id }
 }

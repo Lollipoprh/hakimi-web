@@ -553,6 +553,10 @@ export const TOOL_CONTENT_LIMITS: Readonly<Record<string, number>> = {
   read_file: READ_FILE_CONTENT_LIMIT,
   read_office_content: 24_000,
   read_office_outline: DEFAULT_TOOL_CONTENT_LIMIT,
+  // 接口响应常是需要解析的 JSON；给一段比默认值更宽的窗口，工具自身仍会按 24k 硬截断
+  http_request: 24_000,
+  // 请求列表是结构化元数据，50 条左右需要比默认值更宽的空间才不会被截成半个 JSON
+  list_captured_requests: 16_000,
 }
 
 /**
