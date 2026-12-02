@@ -8,6 +8,25 @@ and version numbers follow [Semantic Versioning](https://semver.org/).
 本文件记录 Web Chat Helper 的所有重要变更。格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.0.4] - 2026-12-02
+
+### Added / 新增
+
+- **Page request capture** — inspect the requests the current page has already made (URL, method,
+  status, duration) to discover the APIs it exposes.
+  **页面请求采集** —— 可查看当前页面已发出的请求（地址、方法、状态码、耗时），便于发现页面暴露的接口。
+- **HTTP request tool** — a task can call an address directly; returned text, images and files are
+  saved and stay available in the conversation.
+  **HTTP 请求工具** —— 任务中可直接向指定地址发起请求，返回的文字、图片或文件会被保存，并在会话中继续处理。
+
+### Fixed / 修复
+
+- **Execution-permission switch applies to running tasks** — changing it to auto-run or ask-first
+  now takes effect on the following actions immediately.
+  **执行权限切换实时生效** —— 运行中改为自动执行或需确认，会立即作用于后续操作。
+- **Less prompt noise** — fewer repeated or pointless runtime error messages.
+  **提示降噪** —— 减少重复、无效的运行时错误提示。
+
 ## [1.0.3] - 2026-12-01
 
 ### Added / 新增
@@ -529,7 +548,8 @@ model continues decision or gives the final answer.
   may still change. Check future release notes before upgrading.
   首个版本，供应商配置结构、跨上下文消息协议与工具参数仍可能调整，升级前请留意后续变更说明。
 
-[Unreleased]: https://github.com/Lollipoprh/web-chat-helper/compare/v1.0.3...HEAD
+[Unreleased]: https://github.com/Lollipoprh/web-chat-helper/compare/v1.0.4...HEAD
+[1.0.4]: https://github.com/Lollipoprh/web-chat-helper/releases/tag/v1.0.4
 [1.0.3]: https://github.com/Lollipoprh/web-chat-helper/releases/tag/v1.0.3
 [1.0.2]: https://github.com/Lollipoprh/web-chat-helper/releases/tag/v1.0.2
 [1.0.1]: https://github.com/Lollipoprh/web-chat-helper/releases/tag/v1.0.1

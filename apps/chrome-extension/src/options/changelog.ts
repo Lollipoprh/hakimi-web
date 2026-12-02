@@ -23,6 +23,44 @@ export interface ChangelogEntry {
 /** 新版本在前 */
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
   {
+    version: '1.0.4',
+    date: '2026-12-02',
+    sections: {
+      zh: [
+        {
+          title: '网络请求',
+          items: [
+            '新增「页面请求采集」：开启后可查看当前页面已发出的请求（地址、方法、状态码、耗时），帮助发现页面暴露的接口。',
+            '新增 HTTP 请求工具：任务中可直接向指定地址发起请求，返回的文字、图片或文件会被保存，并在会话中继续处理。',
+          ],
+        },
+        {
+          title: '体验优化',
+          items: [
+            '降低扩展运行时的提示噪音，减少重复、无效的错误信息。',
+            '修复「执行权限」切换后对正在运行的任务不生效的问题：运行中改为自动执行或需确认，会立即作用于后续操作。',
+          ],
+        },
+      ],
+      en: [
+        {
+          title: 'Network requests',
+          items: [
+            'New “page request capture”: when enabled, you can inspect the requests the current page has already made (URL, method, status, duration) to spot the APIs it exposes.',
+            'New HTTP request tool: a task can call an address directly, and the returned text, images or files are saved and kept available in the conversation.',
+          ],
+        },
+        {
+          title: 'Polish',
+          items: [
+            'Reduced runtime prompt noise, with fewer repeated or pointless error messages.',
+            'Fixed the execution-permission switch not applying to a running task: switching to auto-run or ask-first now takes effect on the following actions immediately.',
+          ],
+        },
+      ],
+    },
+  },
+  {
     version: '1.0.3',
     date: '2026-12-01',
     sections: {
