@@ -2,12 +2,29 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentToolContext } from 'agent-core'
 import { MAX_OFFICE_FILE_BYTES } from 'office-parser'
 import { getFileHandle, listBoundFiles } from '../shared/file-handle-store'
+import { listSessionFiles } from '../shared/session-file-store'
 import { createFileTools } from './file-tools'
 
-vi.mock('../shared/file-handle-store', () => ({
-  getFileHandle: vi.fn(),
-  listBoundFiles: vi.fn(),
-  updateFileMeta: vi.fn(),
+vi.mock('../shared/file-handle-store', () => {
+  const getFileHandle = vi.fn()
+  const getReadableFile = vi.fn(async (sessionId: string, name: string) => {
+    const handle = await getFileHandle(sessionId, name)
+    if (!handle) return { ok: false as const, reason: 'missing' as const }
+    try {
+      return {
+        ok: true as const,
+        value: { file: await handle.getFile(), handle, readOnly: false },
+      }
+    } catch {
+      return { ok: false as const, reason: 'unreadable' as const }
+    }
+  })
+  return { getFileHandle, getReadableFile, listBoundFiles: vi.fn(), updateFileMeta: vi.fn() }
+})
+
+vi.mock('../shared/session-file-store', () => ({
+  listSessionFiles: vi.fn(async () => []),
+  readSessionFile: vi.fn(async () => null),
 }))
 
 vi.mock('../shared/session-storage', () => ({
@@ -56,6 +73,27 @@ describe('Office file routing', () => {
     expect(data[1]).toMatchObject({ kind: 'office', format: 'xlsx' })
     expect(data[2]).toEqual({ name: '说明.md', size: 20, lastModified: 3 })
     expect(mockedGetFileHandle).not.toHaveBeenCalled()
+  })
+
+  it('lists read-only files downloaded by http_request next to bound files', async () => {
+    mockedListBoundFiles.mockResolvedValue([{ name: 'notes.md', size: 12, lastModified: 1 }])
+    vi.mocked(listSessionFiles).mockResolvedValueOnce([
+      {
+        id: 'session-1::report.pdf',
+        sessionId: 'session-1',
+        name: 'report.pdf',
+        mimeType: 'application/pdf',
+        size: 400,
+        createdAt: 5,
+      },
+    ])
+
+    const result = await getTool('list_bound_files').execute({}, context)
+    const data = result.data as Array<Record<string, unknown>>
+
+    expect(result.ok).toBe(true)
+    expect(data).toHaveLength(2)
+    expect(data[1]).toMatchObject({ name: 'report.pdf', source: 'download', readOnly: true })
   })
 
   it('redirects OLE documents to the Office tools instead of decoding them as text', async () => {

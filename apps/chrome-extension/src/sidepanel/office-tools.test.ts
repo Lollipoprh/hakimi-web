@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentToolContext } from 'agent-core'
 import { getDocumentBlockStarts, type ParsedOffice } from 'office-parser'
-import { getFileHandle } from '../shared/file-handle-store'
+import { getFileHandle, getReadableFile } from '../shared/file-handle-store'
 import { parseCachedOffice } from './office-cache'
 import { createOfficeTools } from './office-tools'
 
@@ -26,7 +26,22 @@ vi.mock('office-parser', () => ({
   readSheetRange: vi.fn(),
 }))
 
-vi.mock('../shared/file-handle-store', () => ({ getFileHandle: vi.fn() }))
+vi.mock('../shared/file-handle-store', () => {
+  const getFileHandle = vi.fn()
+  const getReadableFile = vi.fn(async (sessionId: string, name: string) => {
+    const handle = await getFileHandle(sessionId, name)
+    if (!handle) return { ok: false as const, reason: 'missing' as const }
+    try {
+      return {
+        ok: true as const,
+        value: { file: await handle.getFile(), handle, readOnly: false },
+      }
+    } catch {
+      return { ok: false as const, reason: 'unreadable' as const }
+    }
+  })
+  return { getFileHandle, getReadableFile }
+})
 vi.mock('./office-cache', () => ({ parseCachedOffice: vi.fn() }))
 
 const mockedBlockStarts = vi.mocked(getDocumentBlockStarts)
@@ -99,6 +114,21 @@ beforeEach(() => {
 })
 
 describe('read_office_outline', () => {
+  it('reads a docx downloaded by http_request without a bound handle', async () => {
+    mockedGetFileHandle.mockResolvedValue(null)
+    vi.mocked(getReadableFile).mockResolvedValueOnce({
+      ok: true,
+      value: { file: new File(['docx'], '下载报告.docx'), readOnly: true },
+    })
+
+    const result = await getTool('read_office_outline').execute(
+      { file_name: '下载报告.docx' },
+      context,
+    )
+
+    expect(result.ok).toBe(true)
+  })
+
   it('returns the real outline total and a continuation offset when truncated', async () => {
     const source = documentFixture()
     const outline = Array.from({ length: 201 }, (_, index) => ({

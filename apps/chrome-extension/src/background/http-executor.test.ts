@@ -365,56 +365,21 @@ describe('response handling', () => {
     expect(outcome.result.totalBytes).toBe(text.length)
   })
 
-  it('saves images to the media store', async () => {
+  it('returns images as data URLs so the loop can inject them', async () => {
     const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0])
-    const saveImage = vi.fn(async () => ({ mediaId: 'media-1' }))
     const outcome = await run(
-      { url: 'https://example.com/picture', sessionId: 'session-1' },
+      { url: 'https://example.com/picture' },
       fakeResponse({ headers: { 'content-type': 'image/png' }, chunks: [png] }),
-      { saveImage },
     )
 
-    expect(saveImage).toHaveBeenCalledTimes(1)
     expect(outcome.ok).toBe(true)
     if (!outcome.ok) return
     expect(outcome.result).toMatchObject({
       kind: 'image',
-      mediaId: 'media-1',
       mimeType: 'image/png',
       byteLength: png.byteLength,
+      dataUrl: `data:image/png;base64,${btoa(String.fromCharCode(...png))}`,
     })
-  })
-
-  it('falls back to the file branch when the media store rejects', async () => {
-    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0])
-    const saveImage = vi.fn(async () => {
-      throw new Error('quota exceeded')
-    })
-    const outcome = await run(
-      { url: 'https://example.com/picture' },
-      fakeResponse({ headers: { 'content-type': 'image/png' }, chunks: [png] }),
-      { saveImage },
-    )
-
-    expect(outcome.ok).toBe(true)
-    if (!outcome.ok) return
-    expect(outcome.result.kind).toBe('file')
-  })
-
-  it('reports media_save_failed when the response mode explicitly asks for media', async () => {
-    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0])
-    const saveImage = vi.fn(async () => {
-      throw new Error('quota exceeded')
-    })
-    const outcome = await run(
-      { url: 'https://example.com/picture', response_mode: 'media' },
-      fakeResponse({ headers: { 'content-type': 'image/png' }, chunks: [png] }),
-      { saveImage },
-    )
-
-    expect(outcome.ok).toBe(false)
-    if (outcome.ok) return
-    expect(outcome.code).toBe('media_save_failed')
   })
 
   it('returns files as base64 with a file name from Content-Disposition', async () => {

@@ -16,9 +16,11 @@ import {
 } from 'office-parser'
 import {
   getFileHandle,
+  getReadableFile,
   listBoundFiles,
   updateFileMeta,
 } from '../shared/file-handle-store'
+import { listSessionFiles, readSessionFile } from '../shared/session-file-store'
 import { appendSessionArtifact, getSession } from '../shared/session-storage'
 
 /** 视为纯文本的扩展名白名单；其余格式拒绝读取，避免返回乱码给模型 */
@@ -136,7 +138,29 @@ function isTextFile(name: string): boolean {
 
 type ResolvedBoundFile = { file: File; handle: FileSystemFileHandle }
 
-/** 只负责定位绑定文件；文本白名单由 resolveBoundFile 单独处理，Office 工具不得复用它 */
+/** 只读定位：绑定句柄优先，其次是 HTTP 工具下载到会话的只读副本 */
+async function findReadableFile(
+  sessionId: string,
+  fileName: string,
+  action: string,
+): Promise<{ file: File } | ToolResult> {
+  const readable = await getReadableFile(sessionId, fileName)
+  if (readable.ok) return { file: readable.value.file }
+  if (readable.reason === 'unreadable') {
+    return {
+      ok: false,
+      code: 'execution_failed',
+      message: `文件「${fileName}」无法${action}，可能已被移动或删除。请提醒用户解绑后重新添加该文件`,
+    }
+  }
+  return {
+    ok: false,
+    code: 'invalid_args',
+    message: `当前会话没有可读取的文件「${fileName}」，请先调用 list_bound_files 确认可用文件名，或提醒用户重新添加`,
+  }
+}
+
+/** 写入只接受有句柄的绑定文件；下载副本是只读的，必须给模型明确提示 */
 async function findBoundFile(
   sessionId: string,
   fileName: string,
@@ -144,6 +168,13 @@ async function findBoundFile(
 ): Promise<ResolvedBoundFile | ToolResult> {
   const handle = await getFileHandle(sessionId, fileName)
   if (!handle) {
+    if (await readSessionFile(sessionId, fileName)) {
+      return {
+        ok: false,
+        code: 'invalid_args',
+        message: `「${fileName}」是 HTTP 下载到当前会话的只读副本，不能${action}；如需保存修改，请用 download_file 另存为新文件`,
+      }
+    }
     return {
       ok: false,
       code: 'invalid_args',
@@ -181,7 +212,7 @@ async function resolveBoundFile(
   return isTextFile(resolved.file.name) ? resolved : rejectNonTextFile(resolved.file, action)
 }
 
-function isResolved(result: ResolvedBoundFile | ToolResult): result is ResolvedBoundFile {
+function isResolved<T extends { file: File }>(result: T | ToolResult): result is T {
   return 'file' in result
 }
 
@@ -568,17 +599,28 @@ export function createFileTools(sessionId: string): AgentTool[] {
     {
       name: 'list_bound_files',
       description:
-        'List the local files the user has bound to the current chat session, each with file name, size and last modified time. Office files include kind="office" and a format hint; read them with read_office_outline and read_office_content. Call this before file tools to learn which files are available. Returns an empty list if no file is bound.',
+        'List the local files available to the current chat session, each with file name, size and last modified time. Files bound by the user are writable; files downloaded by http_request are read-only snapshots and are marked source="download". Office files include kind="office" and a format hint; read them with read_office_outline and read_office_content. Call this before file tools to learn which files are available. Returns an empty list if no file is available.',
       parameters: EMPTY_PARAMS,
       readOnly: true,
       async execute(): Promise<ToolResult> {
-        const files = await listBoundFiles(sessionId)
+        const bound = await listBoundFiles(sessionId)
+        const boundNames = new Set(bound.map((file) => file.name))
+        const downloads = (await listSessionFiles(sessionId))
+          .filter((file) => !boundNames.has(file.name))
+          .map((file) => ({
+            name: file.name,
+            size: file.size,
+            lastModified: file.createdAt,
+            source: 'download' as const,
+            readOnly: true as const,
+          }))
+        const files = [...bound, ...downloads]
         if (files.length === 0) {
           return {
             ok: true,
             data: [],
             message:
-              '当前会话没有绑定任何本地文件。如需新建文件，可直接调用 download_file 保存到系统下载目录。',
+              '当前会话没有可用的本地文件。如需新建文件，可直接调用 download_file 保存到系统下载目录。',
           }
         }
         const data = files.map((file) => {
@@ -588,20 +630,20 @@ export function createFileTools(sessionId: string): AgentTool[] {
         return {
           ok: true,
           data,
-          message: `当前会话已绑定 ${files.length} 个文件：${files.map((f) => f.name).join('、')}`,
+          message: `当前会话可用 ${files.length} 个文件：${files.map((f) => f.name).join('、')}`,
         }
       },
     },
     {
       name: 'read_file',
       description:
-        'Read a bounded window of a bound local plain-text file. The whole file is never returned: each call returns at most max_chars characters starting at offset (a byte offset; omit it to start at the beginning), and nextOffset tells you where to continue. Read one small window first, continue with offset = nextOffset only while you still need more, and stop as soon as you have what the task needs. Use list_bound_files first to get available file names and sizes. Only plain-text files (.txt, .md, .json, .csv, code files, etc.) are supported. For Word/Excel files, call read_office_outline first and then read_office_content instead. PDF and RTF are not supported.',
+        'Read a bounded window of a plain-text file available to the session. It can be a file the user bound to the session or a file saved by http_request (read-only snapshot). The whole file is never returned: each call returns at most max_chars characters starting at offset (a byte offset; omit it to start at the beginning), and nextOffset tells you where to continue. Read one small window first, continue with offset = nextOffset only while you still need more, and stop as soon as you have what the task needs. Use list_bound_files first to get available file names and sizes. Only plain-text files (.txt, .md, .json, .csv, code files, etc.) are supported. For Word/Excel files, call read_office_outline first and then read_office_content instead. PDF and RTF are not supported.',
       parameters: {
         type: 'object',
         properties: {
           file_name: {
             type: 'string',
-            description: 'The name of the bound file, from list_bound_files',
+            description: 'The name of the file, from list_bound_files',
           },
           offset: {
             type: 'integer',
@@ -621,7 +663,7 @@ export function createFileTools(sessionId: string): AgentTool[] {
       },
       readOnly: true,
       async execute(args): Promise<ToolResult> {
-        const resolved = await findBoundFile(sessionId, String(args.file_name), '读取')
+        const resolved = await findReadableFile(sessionId, String(args.file_name), '读取')
         if (!isResolved(resolved)) return resolved
 
         const { file } = resolved

@@ -20,9 +20,8 @@ import { originPatternFromUrl } from '../shared/permissions'
 import { startRegionOverlay } from './region-overlay'
 import { type CapturedResourceType } from '../shared/network-types'
 import { sniffImageMime } from '../shared/image-magic'
-import { saveMediaRecords } from '../shared/media-store'
 import { installNetworkCapture, type CaptureQuery } from './network-capture'
-import { executeHttpRequest, toBase64, type ImageSaveInput } from './http-executor'
+import { executeHttpRequest } from './http-executor'
 import {
   PENDING_TRANSLATE_REQUEST_KEY,
   TRANSLATE_PAGE_MENU_ID,
@@ -877,6 +876,15 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 
 const IMAGE_MAX_BYTES = 6 * 1024 * 1024
 
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = ''
+  const chunk = 0x8000
+  for (let index = 0; index < bytes.length; index += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(index, index + chunk))
+  }
+  return btoa(binary)
+}
+
 interface FetchedMedia {
   /** data URL，图片管线直接可用 */
   dataUrl: string
@@ -950,7 +958,7 @@ async function fetchMediaBytes(
     )
   }
 
-  const base64 = toBase64(bytes)
+  const base64 = bytesToBase64(bytes)
   return {
     ok: true,
     data: {
@@ -1048,7 +1056,7 @@ function handleNetworkMessage(
     const args = isPlainObject(payload.args) ? payload.args : {}
     const controller = new AbortController()
     pendingHttpRequests.set(requestId, controller)
-    void executeHttpRequest(args, { signal: controller.signal, saveImage: saveHttpImage })
+    void executeHttpRequest(args, { signal: controller.signal })
       .then((outcome) => {
         if (outcome.ok) {
           sendResponse({ ok: true, data: outcome.result })
@@ -1083,24 +1091,4 @@ function readCaptureQuery(payload: Record<string, unknown>): CaptureQuery {
   if (typeof payload.onlyFailed === 'boolean') query.onlyFailed = payload.onlyFailed
   if (typeof payload.limit === 'number') query.limit = payload.limit
   return query
-}
-
-/** 图片响应写入媒体仓；P0 只保证可被引用，不自动注入模型视觉上下文 */
-async function saveHttpImage(input: ImageSaveInput): Promise<{ mediaId: string }> {
-  if (!input.sessionId) throw new Error('缺少会话 id，无法保存图片')
-  const dataUrl = `data:${input.mimeType};base64,${toBase64(input.bytes)}`
-  const [record] = await saveMediaRecords([
-    {
-      sessionId: input.sessionId,
-      kind: 'image',
-      mimeType: input.mimeType,
-      dataUrl,
-      source: 'tool',
-      name: input.name,
-      label: input.url,
-      bytes: input.bytes.byteLength,
-    },
-  ])
-  if (!record) throw new Error('媒体仓没有返回记录')
-  return { mediaId: record.id }
 }

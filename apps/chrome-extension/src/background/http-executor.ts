@@ -18,7 +18,7 @@ import {
   MAX_HTTP_REQUEST_BODY_BYTES,
   MAX_HTTP_RESPONSE_BYTES,
   MAX_HTTP_TEXT_CHARS,
-  MAX_MEDIA_IMAGE_BYTES,
+  MAX_INLINE_IMAGE_BYTES,
   type HttpBodyType,
   type HttpExecutorResult,
   type HttpMethod,
@@ -38,7 +38,6 @@ export interface NormalizedHttpRequest {
   includeCookie: boolean
   responseMode: HttpResponseMode
   maxResponseBytes: number
-  sessionId?: string
 }
 
 export type HttpParseOutcome =
@@ -49,14 +48,6 @@ export type HttpExecutionOutcome =
   | { ok: true; result: HttpExecutorResult }
   | { ok: false; code: NetworkErrorCode; message: string }
 
-export interface ImageSaveInput {
-  bytes: Uint8Array
-  mimeType: string
-  url: string
-  name: string
-  sessionId?: string
-}
-
 export interface HttpExecutorDeps {
   fetchImpl?: typeof fetch
   /** 时钟注入，便于单测 */
@@ -65,8 +56,6 @@ export interface HttpExecutorDeps {
   signal?: AbortSignal
   /** 目标 origin 权限检查；默认走 chrome.permissions.contains */
   checkPermission?: (url: URL) => Promise<boolean>
-  /** 图片落媒体仓；未提供时图片会退化为文件下载 */
-  saveImage?: (input: ImageSaveInput) => Promise<{ mediaId: string }>
 }
 
 /** fetch 禁止脚本设置的请求头：模型想带 Cookie 时提示改用 include_cookie */
@@ -206,8 +195,6 @@ export function parseHttpRequestArgs(raw: Record<string, unknown>): HttpParseOut
     return fail('invalid_args', 'include_cookie 必须是布尔值')
   }
 
-  const sessionId = typeof raw.sessionId === 'string' && raw.sessionId ? raw.sessionId : undefined
-
   return {
     ok: true,
     value: {
@@ -219,7 +206,6 @@ export function parseHttpRequestArgs(raw: Record<string, unknown>): HttpParseOut
       includeCookie: raw.include_cookie === true,
       responseMode,
       maxResponseBytes: maxBytesOutcome.value,
-      ...(sessionId ? { sessionId } : {}),
     },
   }
 }
@@ -476,51 +462,22 @@ export async function executeHttpRequest(
       }
     }
 
-    if (kind === 'image') {
-      if (deps.saveImage && bytes.byteLength <= MAX_MEDIA_IMAGE_BYTES) {
-        try {
-          const saved = await deps.saveImage({
-            bytes,
-            mimeType,
-            url: finalUrl,
-            name: suggestedFileName(null, new URL(finalUrl), mimeType),
-            ...(request.sessionId ? { sessionId: request.sessionId } : {}),
-          })
-          return {
-            ok: true,
-            result: {
-              kind: 'image',
-              status,
-              finalUrl,
-              mediaId: saved.mediaId,
-              mimeType,
-              byteLength: bytes.byteLength,
-            },
-          }
-        } catch (error) {
-          // 显式要求存成媒体时如实报错；auto 模式下退回落盘，避免响应内容丢失
-          if (request.responseMode === 'media') {
-            return fail('media_save_failed', `图片写入媒体仓失败：${describeError(error)}`)
-          }
-          console.warn('[network] 图片写入媒体仓失败，改为保存到下载目录:', error)
-        }
-      }
-      // 超过媒体仓上限或当前上下文不能存图：按文件保存，避免内容丢失
-      const fileName = suggestedFileName(null, new URL(finalUrl), mimeType)
+    if (kind === 'image' && bytes.byteLength <= MAX_INLINE_IMAGE_BYTES) {
+      // 图片以 data URL 回传：Agent Loop 注入为视觉证据后，界面再落媒体仓
       return {
         ok: true,
         result: {
-          kind: 'file',
+          kind: 'image',
           status,
           finalUrl,
-          fileName,
           mimeType,
           byteLength: bytes.byteLength,
-          bytesBase64: toBase64(bytes),
+          dataUrl: `data:${mimeType};base64,${toBase64(bytes)}`,
         },
       }
     }
 
+    // 超过内联上限的图片与其他二进制一样落盘，避免消息与内存被 base64 撑爆
     const fileName = suggestedFileName(
       response.headers.get('content-disposition'),
       new URL(finalUrl),

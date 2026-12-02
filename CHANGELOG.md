@@ -15,9 +15,10 @@ and version numbers follow [Semantic Versioning](https://semver.org/).
 - **Page request capture** — inspect the requests the current page has already made (URL, method,
   status, duration) to discover the APIs it exposes.
   **页面请求采集** —— 可查看当前页面已发出的请求（地址、方法、状态码、耗时），便于发现页面暴露的接口。
-- **HTTP request tool** — a task can call an address directly; returned text, images and files are
-  saved and stay available in the conversation.
-  **HTTP 请求工具** —— 任务中可直接向指定地址发起请求，返回的文字、图片或文件会被保存，并在会话中继续处理。
+- **HTTP request tool** — a task can call an address directly; text goes into the task context,
+  images are shown in the conversation and visible to the model, and other binaries are saved and
+  registered as session-readable files.
+  **HTTP 请求工具** —— 任务中可直接向指定地址发起请求；文本进入任务上下文，图片会显示在会话中并可被模型查看，其他二进制文件保存到下载目录并登记为当前会话可读取的文件。
 
 ### Fixed / 修复
 

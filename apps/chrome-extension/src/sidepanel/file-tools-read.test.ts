@@ -1,17 +1,28 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentToolContext, ToolResult } from 'agent-core'
-import { getFileHandle } from '../shared/file-handle-store'
+import { getFileHandle, getReadableFile } from '../shared/file-handle-store'
 import {
   createFileTools,
   DEFAULT_TEXT_WINDOW_CHARS,
   MAX_TEXT_WINDOW_CHARS,
 } from './file-tools'
 
-vi.mock('../shared/file-handle-store', () => ({
-  getFileHandle: vi.fn(),
-  listBoundFiles: vi.fn(),
-  updateFileMeta: vi.fn(),
-}))
+vi.mock('../shared/file-handle-store', () => {
+  const getFileHandle = vi.fn()
+  const getReadableFile = vi.fn(async (sessionId: string, name: string) => {
+    const handle = await getFileHandle(sessionId, name)
+    if (!handle) return { ok: false as const, reason: 'missing' as const }
+    try {
+      return {
+        ok: true as const,
+        value: { file: await handle.getFile(), handle, readOnly: false },
+      }
+    } catch {
+      return { ok: false as const, reason: 'unreadable' as const }
+    }
+  })
+  return { getFileHandle, getReadableFile, listBoundFiles: vi.fn(), updateFileMeta: vi.fn() }
+})
 
 vi.mock('../shared/session-storage', () => ({
   appendSessionArtifact: vi.fn(),
@@ -19,6 +30,7 @@ vi.mock('../shared/session-storage', () => ({
 }))
 
 const mockedGetFileHandle = vi.mocked(getFileHandle)
+const mockedGetReadableFile = vi.mocked(getReadableFile)
 const context: AgentToolContext = {
   signal: new AbortController().signal,
   taskId: 'task-1',
@@ -179,6 +191,19 @@ describe('read_file pagination', () => {
 
     expect(windowData(result)).toMatchObject({ content: '', size: 0, offset: 0, endOffset: 0 })
     expect(result.message).toContain('已到文末')
+  })
+
+  it('reads a read-only copy downloaded by http_request', async () => {
+    mockedGetFileHandle.mockResolvedValue(null)
+    mockedGetReadableFile.mockResolvedValueOnce({
+      ok: true,
+      value: { file: new File(['downloaded text'], 'report.txt'), readOnly: true },
+    })
+
+    const result = await readFile({ file_name: 'report.txt' })
+
+    expect(result.ok).toBe(true)
+    expect(windowData(result).content).toBe('downloaded text')
   })
 
   it('reads only a bounded slice, never the whole file', async () => {

@@ -60,11 +60,11 @@ export const MAX_HTTP_REQUEST_BODY_BYTES = 1024 * 1024
 export const HTTP_STREAM_DEADLINE_MS = 120_000
 
 /**
- * 图片写入媒体仓的体积上限。
- * 媒体仓会长期保存 base64 原图，超过这个量级更适合落下载目录，
- * 因此比工具级 30 MB 上限更严格。
+ * 图片以 data URL 回传给 Agent Loop 的体积上限。
+ * 超过这个量级走文件落盘：data URL 要经 chrome.runtime 消息传一份 base64，
+ * 再进入媒体仓，过大的图会让内存和消息都吃不消。
  */
-export const MAX_MEDIA_IMAGE_BYTES = 10 * 1024 * 1024
+export const MAX_INLINE_IMAGE_BYTES = 10 * 1024 * 1024
 
 /** 网络能力的错误码：与工具结果、界面提示一一对应 */
 export type NetworkErrorCode =
@@ -76,7 +76,6 @@ export type NetworkErrorCode =
   | 'request_timeout'
   | 'http_error'
   | 'download_failed'
-  | 'media_save_failed'
   | 'cancelled'
 
 /** Service Worker 对网络消息的统一响应外壳 */
@@ -99,7 +98,6 @@ export type HttpToolResult =
       kind: 'image'
       status: number
       finalUrl: string
-      mediaId: string
       mimeType: string
       byteLength: number
     }
@@ -115,12 +113,13 @@ export type HttpToolResult =
 
 /**
  * Service Worker 执行完请求后回给 Side Panel 的中间结果。
- * 文本/图片已是最终形态；文件还需要 Side Panel 落到下载目录（拿到 downloadId）。
+ * 文本/图片已是最终形态（图片带 data URL，由 Agent Loop 注入视觉上下文并落媒体仓）；
+ * 文件还需要 Side Panel 落到下载目录（拿到 downloadId）并登记为会话可读文件。
  * 文件字节以 base64 传输：chrome.runtime 消息只能传 JSON 可序列化的值。
  */
 export type HttpExecutorResult =
   | Extract<HttpToolResult, { kind: 'text' }>
-  | Extract<HttpToolResult, { kind: 'image' }>
+  | (Extract<HttpToolResult, { kind: 'image' }> & { dataUrl: string })
   | {
       kind: 'file'
       status: number

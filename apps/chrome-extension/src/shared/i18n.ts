@@ -110,6 +110,8 @@ const zh = {
   'sidepanel.writePermissionRetry': '写入授权未完成，请再点一次「允许并授权写入」',
   'sidepanel.writePermissionDenied': '写入权限已被拒绝，请在站点设置中允许访问后重新绑定文件',
   'sidepanel.writePermissionMissing': '文件句柄已失效，请重新绑定该文件',
+  'sidepanel.writePermissionReadOnly':
+    '该文件是 HTTP 下载到会话的只读副本，不能覆盖；请选择「另存为」或重新绑定磁盘上的原文件',
   'sidepanel.confirmEditDocx': '「{file}」：{count} 个文档操作——请选择保存方式',
   'sidepanel.confirmEditXlsx': '「{file}」：将修改工作表「{sheet}」——请选择保存方式',
   'sidepanel.confirmCreate': '将生成「{file}」到下载目录',
@@ -541,6 +543,8 @@ const en: Record<MessageKey, string> = {
     'Write permission was denied. Allow file access in site settings, then rebind the file.',
   'sidepanel.writePermissionMissing':
     'The file handle is no longer available. Rebind the file.',
+  'sidepanel.writePermissionReadOnly':
+    'This file is a read-only copy downloaded into the session. Choose “Save as” or bind the original file instead.',
   'sidepanel.confirmEditDocx':
     '"{file}": {count} document operation(s) — choose how to save',
   'sidepanel.confirmEditXlsx':

@@ -7,10 +7,22 @@ import { downloadBytes } from './file-tools'
 import { createOfficeWriteTools } from './office-write-tools'
 import { clearEditSnapshot, getEditSnapshot } from './office-edit-history'
 
-vi.mock('../shared/file-handle-store', () => ({
-  getFileHandle: vi.fn(),
-  updateFileMeta: vi.fn(async () => undefined),
-}))
+vi.mock('../shared/file-handle-store', () => {
+  const getFileHandle = vi.fn()
+  const getReadableFile = vi.fn(async (sessionId: string, name: string) => {
+    const handle = await getFileHandle(sessionId, name)
+    if (!handle) return { ok: false as const, reason: 'missing' as const }
+    try {
+      return {
+        ok: true as const,
+        value: { file: await handle.getFile(), handle, readOnly: false },
+      }
+    } catch {
+      return { ok: false as const, reason: 'unreadable' as const }
+    }
+  })
+  return { getFileHandle, getReadableFile, updateFileMeta: vi.fn(async () => undefined) }
+})
 vi.mock('../shared/session-storage', () => ({
   getSession: vi.fn(async () => undefined),
   appendSessionArtifact: vi.fn(async () => undefined),

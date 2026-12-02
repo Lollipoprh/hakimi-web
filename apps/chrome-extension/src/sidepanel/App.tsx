@@ -965,6 +965,11 @@ export default function App() {
           setBanner(t('sidepanel.writePermissionRetry'))
           return
         }
+        if (state === 'readonly') {
+          setBanner(t('sidepanel.writePermissionReadOnly'))
+          resolveConfirmation(false)
+          return
+        }
         setBanner(
           state === 'denied'
             ? t('sidepanel.writePermissionDenied')
