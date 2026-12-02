@@ -1,6 +1,6 @@
 {
   "extDescription": {
-    "message": "基于 OpenAI 兼容 API 的浏览器 AI 助手，可读取和操作当前网页",
+    "message": "侧边栏 AI 助手：读懂并操作当前网页，点击、填写、翻译，还能看图、读写 Office 文档。兼容任意 OpenAI 接口，密钥仅存本地。",
     "description": "扩展在 Chrome 应用商店与扩展管理页中显示的描述"
   },
   "actionTitle": {

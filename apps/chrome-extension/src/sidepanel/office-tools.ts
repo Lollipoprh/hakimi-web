@@ -12,7 +12,7 @@ import {
   type ParsedDocument,
   type ParsedOffice,
 } from 'office-parser'
-import { getFileHandle } from '../shared/file-handle-store'
+import { getReadableFile } from '../shared/file-handle-store'
 import { parseCachedOffice } from './office-cache'
 
 const DEFAULT_CONTENT_CHARS = 8_000
@@ -34,7 +34,8 @@ export interface LoadedOfficeFile {
   file: File
   bytes: Uint8Array
   format: OfficeFormat
-  handle: FileSystemFileHandle
+  /** 用户绑定的文件才有句柄；HTTP 下载副本没有句柄，只能读不能写回 */
+  handle?: FileSystemFileHandle
 }
 
 function formatMb(bytes: number): string {
@@ -106,25 +107,24 @@ export async function loadBoundOfficeFile(
   sessionId: string,
   fileName: string,
 ): Promise<LoadedOfficeFile | ToolResult> {
-  const handle = await getFileHandle(sessionId, fileName)
-  if (!handle) {
+  const readable = await getReadableFile(sessionId, fileName)
+  if (!readable.ok) {
+    if (readable.reason === 'unreadable') {
+      return {
+        ok: false,
+        code: 'execution_failed',
+        message: `文件「${fileName}」无法读取，可能已被移动或删除。请提醒用户解绑后重新添加该文件`,
+      }
+    }
     return {
       ok: false,
       code: 'invalid_args',
-      message: `当前会话未绑定文件「${fileName}」，请先调用 list_bound_files 确认可用文件名，或提醒用户重新添加`,
+      message: `当前会话没有可读取的文件「${fileName}」，请先调用 list_bound_files 确认可用文件名，或提醒用户重新添加`,
     }
   }
 
-  let file: File
-  try {
-    file = await handle.getFile()
-  } catch {
-    return {
-      ok: false,
-      code: 'execution_failed',
-      message: `文件「${fileName}」无法读取，可能已被移动或删除。请提醒用户解绑后重新添加该文件`,
-    }
-  }
+  const file = readable.value.file
+  const handle = readable.value.handle
 
   if (file.size > MAX_OFFICE_FILE_BYTES) {
     return {

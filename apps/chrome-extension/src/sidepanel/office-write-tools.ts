@@ -33,6 +33,15 @@ function formatKb(bytes: number): string {
   return `${Math.max(1, Math.round(bytes / 1024))} KB`
 }
 
+/** HTTP 工具下载到会话的副本没有句柄，只能读；覆盖原文件的分支必须明确拒绝 */
+function readOnlyDownloadError(fileName: string): ToolResult {
+  return {
+    ok: false,
+    code: 'invalid_args',
+    message: `「${fileName}」是 HTTP 下载到当前会话的只读副本，不能覆盖原文件；请选择「另存为」，或让用户先绑定磁盘上的原文件`,
+  }
+}
+
 function mapWriteError(error: unknown): ToolResult {
   if (error instanceof OfficeWriteError) {
     const detail = error.detail ? `：${error.detail}` : ''
@@ -645,6 +654,8 @@ export function createOfficeWriteTools(sessionId: string): AgentTool[] {
           }
         }
 
+        if (!loaded.handle) return readOnlyDownloadError(loaded.file.name)
+
         const writeError = await writeBack(
           loaded.handle,
           edited.bytes,
@@ -787,6 +798,8 @@ export function createOfficeWriteTools(sessionId: string): AgentTool[] {
             return mapWriteError(error)
           }
         }
+
+        if (!loaded.handle) return readOnlyDownloadError(loaded.file.name)
 
         const writeError = await writeBack(
           loaded.handle,

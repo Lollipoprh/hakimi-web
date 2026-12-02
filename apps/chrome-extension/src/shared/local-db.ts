@@ -3,7 +3,7 @@
 // 所有模块必须经由这里打开数据库，避免各自使用不同版本号导致升级冲突。
 
 export const LOCAL_DB_NAME = 'web-chat-helper'
-export const LOCAL_DB_VERSION = 7
+export const LOCAL_DB_VERSION = 8
 
 export const TASK_STORE = 'tasks'
 export const STEP_STORE = 'steps'
@@ -11,6 +11,10 @@ export const SESSION_STORE = 'sessions'
 export const MESSAGE_STORE = 'sessionMessages'
 export const FILE_HANDLE_STORE = 'fileHandles'
 export const MEDIA_STORE = 'media'
+/** 会话内可读取的下载文件元数据（HTTP 工具落盘后的只读副本） */
+export const SESSION_FILE_STORE = 'sessionFiles'
+/** 上述文件的字节；与元数据分开存放，列表与淘汰只读元数据 */
+export const SESSION_FILE_BYTES_STORE = 'sessionFileBytes'
 
 export const TASK_CREATED_INDEX = 'by_createdAt'
 export const TASK_SESSION_INDEX = 'by_sessionId'
@@ -20,6 +24,7 @@ export const MESSAGE_SESSION_INDEX = 'by_sessionId'
 export const FILE_SESSION_INDEX = 'by_sessionId'
 export const MEDIA_CREATED_INDEX = 'by_createdAt'
 export const MEDIA_SESSION_INDEX = 'by_sessionId'
+export const SESSION_FILE_SESSION_INDEX = 'by_sessionId'
 
 let dbPromise: Promise<IDBDatabase> | null = null
 
@@ -75,6 +80,15 @@ export function openLocalDb(): Promise<IDBDatabase> {
       const mediaStore = request.transaction?.objectStore(MEDIA_STORE)
       if (mediaStore && !mediaStore.indexNames.contains(MEDIA_SESSION_INDEX)) {
         mediaStore.createIndex(MEDIA_SESSION_INDEX, 'sessionId')
+      }
+
+      // v7 -> v8：HTTP 工具下载的二进制按会话登记，让 read_file / Office 工具能继续读取
+      if (!db.objectStoreNames.contains(SESSION_FILE_STORE)) {
+        const fileStore = db.createObjectStore(SESSION_FILE_STORE, { keyPath: 'id' })
+        fileStore.createIndex(SESSION_FILE_SESSION_INDEX, 'sessionId')
+      }
+      if (!db.objectStoreNames.contains(SESSION_FILE_BYTES_STORE)) {
+        db.createObjectStore(SESSION_FILE_BYTES_STORE, { keyPath: 'id' })
       }
     }
 

@@ -12,6 +12,7 @@ import {
   type ProviderModelConfig,
 } from 'llm-client'
 import { decryptInList, encryptInList } from './encryption'
+import { NETWORK_CAPTURE_ENABLED_KEY } from './network-types'
 
 export const PROVIDERS_STORAGE_KEY = 'providers'
 export const DEFAULT_PROVIDER_STORAGE_KEY = 'defaultProviderId'
@@ -246,6 +247,20 @@ export async function loadSkipConfirm(): Promise<boolean> {
 /** 写入副作用动作的确认豁免开关 */
 export async function saveSkipConfirm(skip: boolean): Promise<void> {
   await chrome.storage.local.set({ [UNSAFE_SKIP_CONFIRM_KEY]: skip })
+}
+
+/**
+ * 读取「页面请求采集」开关；默认 false（不采集）。
+ * 采集只发生在用户显式开启后，关闭时保留已捕获的历史。
+ */
+export async function loadNetworkCaptureEnabled(): Promise<boolean> {
+  const stored = await chrome.storage.local.get(NETWORK_CAPTURE_ENABLED_KEY)
+  return stored[NETWORK_CAPTURE_ENABLED_KEY] === true
+}
+
+/** 写入「页面请求采集」开关 */
+export async function saveNetworkCaptureEnabled(enabled: boolean): Promise<void> {
+  await chrome.storage.local.set({ [NETWORK_CAPTURE_ENABLED_KEY]: enabled })
 }
 
 /** 读取自动识别媒体的类型；未配置时默认全部关闭 */
