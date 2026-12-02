@@ -441,6 +441,8 @@ export default function App() {
     useState<AgentCheckpointRecord | null>(null)
   // 是否全局跳过副作用动作的用户确认（风险自担）
   const [skipConfirm, setSkipConfirm] = useState(false)
+  // Agent 循环持有任务启动时的确认回调，必须通过 ref 读取运行中的最新权限
+  const skipConfirmRef = useRef(false)
   // 「页面请求采集」开关：默认关闭，开启后 Service Worker 才开始记录请求元数据
   const [captureEnabled, setCaptureEnabled] = useState(false)
   // 宽栏时任务记录面板是否自动常驻；默认 true，从 storage 读取
@@ -644,6 +646,7 @@ export default function App() {
         setContextTokens(recordedContextTokens(active))
         void refreshSessionTasks(initial.activeSessionId)
         if (checkpoint) setInterruptedCheckpoint(checkpoint)
+        skipConfirmRef.current = skip
         setSkipConfirm(skip)
         setCaptureEnabled(capture)
         setHistoryAutoExpand(autoExpand)
@@ -667,7 +670,9 @@ export default function App() {
         void refreshProvider()
       }
       if (UNSAFE_SKIP_CONFIRM_KEY in changes) {
-        setSkipConfirm(changes[UNSAFE_SKIP_CONFIRM_KEY].newValue === true)
+        const next = changes[UNSAFE_SKIP_CONFIRM_KEY].newValue === true
+        skipConfirmRef.current = next
+        setSkipConfirm(next)
       }
       if (NETWORK_CAPTURE_ENABLED_KEY in changes) {
         // 其他 Side Panel 实例或设置页写入后保持同步
@@ -1186,6 +1191,7 @@ export default function App() {
         if (!confirmed) return
       }
       await saveSkipConfirm(next)
+      skipConfirmRef.current = next
       setSkipConfirm(next)
     },
     [skipConfirm, t],
@@ -2115,7 +2121,7 @@ export default function App() {
           onToolEvent: upsertToolEvent,
           onConfirmationRequest: (request) => {
             // 全局自动执行只覆盖普通副作用；forceConfirm（文档覆盖）必须让用户当场选择
-            if (skipConfirm && !request.forceConfirm) return Promise.resolve(true)
+            if (skipConfirmRef.current && !request.forceConfirm) return Promise.resolve(true)
             return new Promise<ConfirmationResult>((resolve, reject) => {
               confirmResolverRef.current = resolve
               setPendingConfirmation(request)
