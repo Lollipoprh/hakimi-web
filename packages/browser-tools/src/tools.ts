@@ -9,7 +9,10 @@ import type {
   BrowserToolResponse,
   BrowserToolTransport,
   ClickResult,
+  ClickAtResult,
+  HoverResult,
   CloseTabResult,
+  DragResult,
   FillResult,
   FillStrategy,
   FindElementsResult,
@@ -58,7 +61,7 @@ export function createBrowserTools(transport: BrowserToolTransport): AgentTool[]
     {
       name: 'get_page_snapshot',
       description:
-        'Read the current page: title, URL, visible main text (truncated) and a limited list of interactive elements. Each element has a ref that click_element and fill_input require. Call this first, and again after the page has changed.',
+        'Read the current page: title, URL, visible main text (truncated) and a limited list of interactive elements. Each element has a ref that click_element, drag_element and fill_input require. Call this first, and again after the page has changed.',
       parameters: EMPTY_PARAMS,
       readOnly: true,
       async execute(): Promise<ToolResult> {
@@ -164,6 +167,116 @@ export function createBrowserTools(transport: BrowserToolTransport): AgentTool[]
       },
     },
     {
+      name: 'click_element_at',
+      description:
+        'Click a point inside an element by its ref plus x/y offsets from the element top-left corner (CSS pixels). ' +
+        'Use this for image-click captchas, canvas widgets, or any element where the click position matters. ' +
+        'The element is re-located, scrolled into view and hit-tested with document.elementFromPoint before the events fire; ' +
+        'the reported hit element may differ from the target when a child sits under the cursor. ' +
+        'Coordinates are clamped to the element bounds. Use verify_action afterwards to confirm the expected page change.',
+      parameters: {
+        type: 'object',
+        properties: {
+          ref: { type: 'string', description: 'Element ref, e.g. ref-12' },
+          x: {
+            type: 'integer',
+            minimum: 0,
+            description: 'Horizontal offset from the element left edge, in CSS pixels',
+          },
+          y: {
+            type: 'integer',
+            minimum: 0,
+            description: 'Vertical offset from the element top edge, in CSS pixels',
+          },
+        },
+        required: ['ref', 'x', 'y'],
+        additionalProperties: false,
+      },
+      requiresConfirmation: true,
+      async execute(args): Promise<ToolResult> {
+        const response = await send<ClickAtResult>('click_element_at', args)
+        return toResult(response, (data) => {
+          const hit =
+            data.hitTag === data.tag && (data.hitName === data.name || !data.hitName)
+              ? '命中目标元素'
+              : `命中 ${data.hitTag}「${data.hitName || data.hitTag}」`
+          return `已在 ${data.tag}「${data.name || data.ref}」的 (${data.offsetX}, ${data.offsetY}) 处点击，${hit}，当前地址：${data.url}`
+        })
+      },
+    },
+    {
+      name: 'hover_element',
+      description:
+        'Move the cursor over an element by ref (and optional x/y offsets from the element top-left, defaulting to its center) to trigger hover logic. ' +
+        'Dispatches pointerover/pointerenter/mouseover/mouseenter/mousemove on the element hit-tested at that point. ' +
+        'No leave event is sent, so JS hover state stays active until you hover another element or the page clears it. ' +
+        'Important: synthetic events do NOT activate the CSS :hover pseudo-class — only real pointer input does. ' +
+        'This tool only fires JS event listeners (e.g. dropdown menus, tooltips driven by mouseover handlers). ' +
+        'For CSS-driven hover visuals, use set_element_style to apply the hover styles manually.',
+      parameters: {
+        type: 'object',
+        properties: {
+          ref: { type: 'string', description: 'Element ref, e.g. ref-12' },
+          x: {
+            type: 'integer',
+            minimum: 0,
+            description: 'Horizontal offset from the element left edge (CSS px); defaults to center',
+          },
+          y: {
+            type: 'integer',
+            minimum: 0,
+            description: 'Vertical offset from the element top edge (CSS px); defaults to center',
+          },
+        },
+        required: ['ref'],
+        additionalProperties: false,
+      },
+      requiresConfirmation: true,
+      async execute(args): Promise<ToolResult> {
+        const response = await send<HoverResult>('hover_element', args)
+        return toResult(response, (data) => {
+          const hit =
+            data.hitTag === data.tag && (data.hitName === data.name || !data.hitName)
+              ? '命中目标元素'
+              : `命中 ${data.hitTag}「${data.hitName || data.hitTag}」`
+          return `已悬浮 ${data.tag}「${data.name || data.ref}」，${hit}，当前地址：${data.url}。注意：合成事件不会激活 CSS :hover，仅触发 JS 监听器`
+        })
+      },
+    },
+    {
+      name: 'drag_element',
+      description:
+        'Drag sourceRef to targetRef using pointer/mouse events or HTML5 drag/drop. Get both refs from the latest get_page_snapshot or find_elements result. mode=auto uses HTML5 for a draggable source or ancestor and pointer events otherwise; pointer or html5 forces one path. Events are synthetic and isTrusted=false, so sites requiring trusted input are unsupported. The result reports dispatched events and before/after evidence, not task success; always use verify_action afterwards with task-specific expectations.',
+      parameters: {
+        type: 'object',
+        properties: {
+          sourceRef: {
+            type: 'string',
+            minLength: 1,
+            description: 'Ref of the element or drag handle to drag',
+          },
+          targetRef: {
+            type: 'string',
+            minLength: 1,
+            description: 'Ref of the drop target or destination element',
+          },
+          mode: {
+            type: 'string',
+            enum: ['auto', 'pointer', 'html5'],
+            default: 'auto',
+            description: 'Drag event path (default auto); no automatic fallback is attempted',
+          },
+        },
+        required: ['sourceRef', 'targetRef'],
+        additionalProperties: false,
+      },
+      requiresConfirmation: true,
+      async execute(args): Promise<ToolResult> {
+        const response = await send<DragResult>('drag_element', args)
+        return toResult(response, describeDragResult)
+      },
+    },
+    {
       name: 'fill_input',
       description:
         'Type text into an input, textarea, select or contenteditable element by ref. Writes go through the browser editing pipeline first, then fall back to value setters for framework-controlled fields. Every write is verified by reading the field back: if the page rejects, reformats or reverts the input, the call fails with the reason instead of reporting success. Password and sensitive fields are refused. Set submit=true to submit the surrounding form, or press Enter when the element has no form. For custom rich-text editors, click_element first to focus them, then fill.',
@@ -234,7 +347,7 @@ export function createBrowserTools(transport: BrowserToolTransport): AgentTool[]
     {
       name: 'verify_action',
       description:
-        'Wait until the page satisfies the given expectations (visible text, CSS selector and/or URL fragment), then return evidence. Use it after click/fill/submit. A failed verification returns an error instead of pretending the action succeeded.',
+        'Wait until the page satisfies the given expectations (visible text, CSS selector and/or URL fragment), then return evidence. Use it after click/drag/fill/submit. A failed verification returns an error instead of pretending the action succeeded.',
       parameters: {
         type: 'object',
         properties: {
@@ -551,6 +664,14 @@ const FILL_STRATEGY_LABELS: Record<FillStrategy, string> = {
   'native-value-setter': '原生赋值 + 事件',
   'instance-value-setter': '组件赋值 + 事件',
   'select-value': '下拉赋值',
+}
+
+function describeDragResult(data: DragResult): string {
+  const action = `已按 ${data.mode} 模式向 ${data.sourceTag}「${data.sourceName || data.sourceRef}」到 ${data.targetTag}「${data.targetName || data.targetRef}」派发拖动事件`
+  const evidence = data.changes.length
+    ? `观察到直接变化：${data.changes.join('、')}`
+    : '未观察到源/目标的直接位置或结构变化'
+  return `${action}；${evidence}。这不等于任务成功，请使用 verify_action 验证任务预期`
 }
 
 function describeFillResult(data: FillResult): string {

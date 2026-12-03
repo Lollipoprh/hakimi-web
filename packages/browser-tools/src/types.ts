@@ -9,6 +9,9 @@ export type BrowserAction =
   | 'find_elements'
   | 'list_page_media'
   | 'click_element'
+  | 'click_element_at'
+  | 'hover_element'
+  | 'drag_element'
   | 'fill_input'
   | 'scroll_page'
   | 'wait_for_element'
@@ -113,6 +116,85 @@ export interface ClickResult {
   ref: string
   tag: string
   name: string
+  url: string
+  title: string
+}
+
+/** 按元素内相对坐标点击的结果 */
+export interface ClickAtResult {
+  ref: string
+  tag: string
+  name: string
+  /** 请求点击的相对坐标（相对于元素左上角，CSS px） */
+  offsetX: number
+  offsetY: number
+  /** 实际命中的元素标签（可能是目标元素或其后代） */
+  hitTag: string
+  /** 实际命中的元素可访问名称 */
+  hitName: string
+  url: string
+  title: string
+}
+
+/** 悬浮元素的结果 */
+export interface HoverResult {
+  ref: string
+  tag: string
+  name: string
+  /** 实际命中的元素标签（可能是目标元素或其后代） */
+  hitTag: string
+  /** 实际命中的元素可访问名称 */
+  hitName: string
+  url: string
+  title: string
+}
+
+export type DragMode = 'pointer' | 'html5'
+
+export interface DragPoint {
+  x: number
+  y: number
+}
+
+export interface DragBounds extends DragPoint {
+  width: number
+  height: number
+}
+
+export interface DragElementState {
+  connected: boolean
+  /** 文档坐标；节点断开后省略几何与结构字段 */
+  bounds?: DragBounds
+  parentRef?: string
+  siblingIndex?: number
+  childElementCount?: number
+}
+
+export type DragChange =
+  | 'source.connected'
+  | 'source.bounds'
+  | 'source.parent'
+  | 'source.order'
+  | 'target.connected'
+  | 'target.bounds'
+  | 'target.parent'
+  | 'target.order'
+  | 'target.children'
+
+export interface DragResult {
+  sourceRef: string
+  targetRef: string
+  mode: DragMode
+  sourceTag: string
+  sourceName: string
+  targetTag: string
+  targetName: string
+  /** 视口 CSS 坐标 */
+  start: DragPoint
+  end: DragPoint
+  before: { source: DragElementState; target: DragElementState }
+  after: { source: DragElementState; target: DragElementState }
+  changes: DragChange[]
   url: string
   title: string
 }

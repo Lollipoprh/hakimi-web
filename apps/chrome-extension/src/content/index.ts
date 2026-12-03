@@ -1,5 +1,5 @@
 // Content Script：注入到网页中的脚本
-// 职责：读取页面摘要、定位元素、执行点击/输入/滚动，以及声明式的 DOM 修改
+// 职责：读取页面摘要、定位元素、执行点击/拖动/输入/滚动，以及声明式的 DOM 修改
 // 运行在 Chrome isolated world，与网页 JS 隔离，无 API Key 访问权限
 //
 // 关键约束：
@@ -9,7 +9,15 @@
 
 import type { ToolErrorCode } from 'agent-core'
 import type {
+  ClickAtResult,
   ClickResult,
+  HoverResult,
+  DragBounds,
+  DragChange,
+  DragElementState,
+  DragMode,
+  DragPoint,
+  DragResult,
   ElementSummary,
   FillResult,
   FindElementsResult,
@@ -63,6 +71,8 @@ const INTERACTIVE_SELECTOR = [
   '[role="combobox"]',
   '[contenteditable=""]',
   '[contenteditable="true"]',
+  '[draggable="true"]',
+  '[role="slider"]',
 ].join(',')
 
 const SKIPPED_TAGS = new Set([
@@ -493,6 +503,101 @@ function dispatchClick(element: Element): void {
   else element.dispatchEvent(new MouseEvent('click', base))
 }
 
+/** 按指定视口坐标派发完整的 hover → down → up → click → leave 事件序列 */
+function dispatchClickAt(element: Element, client: DragPoint, offset: DragPoint): void {
+  const base: MouseEventInit = {
+    bubbles: true,
+    cancelable: true,
+    composed: true,
+    view: window,
+    button: 0,
+    clientX: client.x,
+    clientY: client.y,
+  }
+  const pointerInit: PointerEventInit = {
+    ...base,
+    pointerId: 1,
+    pointerType: 'mouse',
+    isPrimary: true,
+  }
+
+  // 合成事件的 offsetX/offsetY 浏览器不会自动计算，需要手动注入
+  const injectOffset = (event: MouseEvent): void => {
+    Object.defineProperty(event, 'offsetX', { value: offset.x, configurable: true })
+    Object.defineProperty(event, 'offsetY', { value: offset.y, configurable: true })
+  }
+
+  const fireMouse = (type: string): void => {
+    const event = new MouseEvent(type, base)
+    injectOffset(event)
+    element.dispatchEvent(event)
+  }
+  const firePointer = (type: string): void => {
+    const event = new PointerEvent(type, pointerInit)
+    injectOffset(event)
+    element.dispatchEvent(event)
+  }
+
+  firePointer('pointerover')
+  firePointer('pointerenter')
+  fireMouse('mouseover')
+  fireMouse('mouseenter')
+
+  firePointer('pointerdown')
+  fireMouse('mousedown')
+  firePointer('pointerup')
+  fireMouse('mouseup')
+
+  fireMouse('click')
+
+  firePointer('pointerout')
+  firePointer('pointerleave')
+  fireMouse('mouseout')
+  fireMouse('mouseleave')
+}
+
+/** 派发进入悬浮态的事件序列（over/enter/mousemove），不派发 leave */
+function dispatchHover(element: Element, client: DragPoint, offset: DragPoint): void {
+  const base: MouseEventInit = {
+    bubbles: true,
+    cancelable: true,
+    composed: true,
+    view: window,
+    button: 0,
+    clientX: client.x,
+    clientY: client.y,
+  }
+  const pointerInit: PointerEventInit = {
+    ...base,
+    pointerId: 1,
+    pointerType: 'mouse',
+    isPrimary: true,
+  }
+
+  const injectOffset = (event: MouseEvent): void => {
+    Object.defineProperty(event, 'offsetX', { value: offset.x, configurable: true })
+    Object.defineProperty(event, 'offsetY', { value: offset.y, configurable: true })
+  }
+
+  const fireMouse = (type: string): void => {
+    const event = new MouseEvent(type, base)
+    injectOffset(event)
+    element.dispatchEvent(event)
+  }
+  const firePointer = (type: string): void => {
+    const event = new PointerEvent(type, pointerInit)
+    injectOffset(event)
+    element.dispatchEvent(event)
+  }
+
+  firePointer('pointerover')
+  firePointer('pointerenter')
+  fireMouse('mouseover')
+  fireMouse('mouseenter')
+  firePointer('pointermove')
+  fireMouse('mousemove')
+}
+
 function clickElement(args: Record<string, unknown>): ClickResult {
   const ref = readString(args, 'ref')
   if (!ref) throw new PageToolError('invalid_args', '缺少参数 ref')
@@ -513,6 +618,426 @@ function clickElement(args: Record<string, unknown>): ClickResult {
     ref,
     tag: element.tagName.toLowerCase(),
     name: elementName(element),
+    url: location.href,
+    title: document.title,
+  }
+}
+
+function clickElementAt(args: Record<string, unknown>): ClickAtResult {
+  const ref = readString(args, 'ref')
+  if (!ref) throw new PageToolError('invalid_args', '缺少参数 ref')
+
+  const rawX = args.x
+  const rawY = args.y
+  if (typeof rawX !== 'number' || !Number.isFinite(rawX)) {
+    throw new PageToolError('invalid_args', '参数 x 必须是有限数字')
+  }
+  if (typeof rawY !== 'number' || !Number.isFinite(rawY)) {
+    throw new PageToolError('invalid_args', '参数 y 必须是有限数字')
+  }
+
+  const element = resolveElement(ref)
+  if (!isVisible(element)) {
+    throw new PageToolError('execution_failed', `元素 ${ref} 当前不可见，可能已折叠或移除`)
+  }
+  if (isDisabled(element)) {
+    throw new PageToolError('invalid_args', `元素 ${ref} 处于禁用状态，无法点击`)
+  }
+
+  scrollIntoView(element)
+  if ('focus' in element && typeof element.focus === 'function') element.focus()
+
+  const rect = element.getBoundingClientRect()
+  if (rect.width <= 0 || rect.height <= 0) {
+    throw new PageToolError('execution_failed', `元素 ${ref} 尺寸为 0，无法按坐标点击`)
+  }
+
+  // 将坐标限制在元素边界内（CSS 像素）
+  const offsetX = Math.min(Math.max(rawX, 0), rect.width - 1)
+  const offsetY = Math.min(Math.max(rawY, 0), rect.height - 1)
+  const clientX = rect.left + offsetX
+  const clientY = rect.top + offsetY
+
+  // 命中测试：坐标下实际被点击的元素可能是目标元素或其后代
+  const hit = document.elementFromPoint(clientX, clientY) ?? element
+  const hitRect = hit.getBoundingClientRect()
+  const hitOffsetX = clientX - hitRect.left
+  const hitOffsetY = clientY - hitRect.top
+
+  dispatchClickAt(hit, { x: clientX, y: clientY }, { x: hitOffsetX, y: hitOffsetY })
+
+  return {
+    ref,
+    tag: element.tagName.toLowerCase(),
+    name: elementName(element),
+    offsetX: Math.round(offsetX),
+    offsetY: Math.round(offsetY),
+    hitTag: hit.tagName.toLowerCase(),
+    hitName: elementName(hit),
+    url: location.href,
+    title: document.title,
+  }
+}
+
+function hoverElement(args: Record<string, unknown>): HoverResult {
+  const ref = readString(args, 'ref')
+  if (!ref) throw new PageToolError('invalid_args', '缺少参数 ref')
+
+  const element = resolveElement(ref)
+  if (!isVisible(element)) {
+    throw new PageToolError('execution_failed', `元素 ${ref} 当前不可见，可能已折叠或移除`)
+  }
+
+  scrollIntoView(element)
+
+  const rect = element.getBoundingClientRect()
+  if (rect.width <= 0 || rect.height <= 0) {
+    throw new PageToolError('execution_failed', `元素 ${ref} 尺寸为 0，无法悬浮`)
+  }
+
+  // 坐标默认为元素中心，超出边界时 clamp
+  const rawX = typeof args.x === 'number' && Number.isFinite(args.x) ? args.x : rect.width / 2
+  const rawY = typeof args.y === 'number' && Number.isFinite(args.y) ? args.y : rect.height / 2
+  const offsetX = Math.min(Math.max(rawX, 0), rect.width - 1)
+  const offsetY = Math.min(Math.max(rawY, 0), rect.height - 1)
+  const clientX = rect.left + offsetX
+  const clientY = rect.top + offsetY
+
+  // 命中测试：坐标下实际被悬浮的元素可能是目标元素或其后代
+  const hit = document.elementFromPoint(clientX, clientY) ?? element
+  const hitRect = hit.getBoundingClientRect()
+  const hitOffsetX = clientX - hitRect.left
+  const hitOffsetY = clientY - hitRect.top
+
+  dispatchHover(hit, { x: clientX, y: clientY }, { x: hitOffsetX, y: hitOffsetY })
+
+  return {
+    ref,
+    tag: element.tagName.toLowerCase(),
+    name: elementName(element),
+    hitTag: hit.tagName.toLowerCase(),
+    hitName: elementName(hit),
+    url: location.href,
+    title: document.title,
+  }
+}
+
+const DRAG_STEPS = 8
+const DRAG_STEP_INTERVAL_MS = 16
+const DRAG_SETTLE_MS = 80
+const DRAG_BOUNDS_TOLERANCE_PX = 1
+
+type PointerPhase = 'down' | 'move' | 'up'
+
+function visibleDragCenter(element: Element, label: string): DragPoint {
+  const rect = element.getBoundingClientRect()
+  const left = Math.max(0, rect.left)
+  const right = Math.min(window.innerWidth, rect.right)
+  const top = Math.max(0, rect.top)
+  const bottom = Math.min(window.innerHeight, rect.bottom)
+  if (left >= right || top >= bottom) {
+    throw new PageToolError('execution_failed', `${label}滚动后仍不在视口内，无法计算拖动坐标`)
+  }
+  return { x: (left + right) / 2, y: (top + bottom) / 2 }
+}
+
+function readDragElementState(element: Element): DragElementState {
+  if (!element.isConnected) return { connected: false }
+
+  const rect = element.getBoundingClientRect()
+  const parent = element.parentElement
+  return {
+    connected: true,
+    bounds: {
+      x: rect.left + window.scrollX,
+      y: rect.top + window.scrollY,
+      width: rect.width,
+      height: rect.height,
+    },
+    parentRef: parent ? getRef(parent) : undefined,
+    siblingIndex: parent ? Array.from(parent.children).indexOf(element) : -1,
+    childElementCount: element.childElementCount,
+  }
+}
+
+function dragBoundsChanged(before?: DragBounds, after?: DragBounds): boolean {
+  if (!before || !after) return before !== after
+  return (['x', 'y', 'width', 'height'] as const).some(
+    (key) => Math.abs(before[key] - after[key]) > DRAG_BOUNDS_TOLERANCE_PX,
+  )
+}
+
+function collectDragChanges(
+  kind: 'source' | 'target',
+  before: DragElementState,
+  after: DragElementState,
+  changes: DragChange[],
+): void {
+  if (before.connected !== after.connected) changes.push(`${kind}.connected`)
+  if (!before.connected || !after.connected) return
+
+  if (dragBoundsChanged(before.bounds, after.bounds)) changes.push(`${kind}.bounds`)
+  if (before.parentRef !== after.parentRef) changes.push(`${kind}.parent`)
+  if (before.siblingIndex !== after.siblingIndex) changes.push(`${kind}.order`)
+  if (kind === 'target' && before.childElementCount !== after.childElementCount) {
+    changes.push('target.children')
+  }
+}
+
+function assertDragConnected(source: Element, target: Element, sourceRef: string, targetRef: string): void {
+  if (!source.isConnected) {
+    throw new PageToolError('stale_element', `拖动源 ${sourceRef} 在动作过程中被移除，已停止后续事件`)
+  }
+  if (!target.isConnected) {
+    throw new PageToolError('stale_element', `拖动目标 ${targetRef} 在动作过程中被移除，已停止后续事件`)
+  }
+}
+
+function interpolateDragPoint(start: DragPoint, end: DragPoint, step: number): DragPoint {
+  const ratio = step / DRAG_STEPS
+  return {
+    x: start.x + (end.x - start.x) * ratio,
+    y: start.y + (end.y - start.y) * ratio,
+  }
+}
+
+function dragPointerInit(point: DragPoint, buttons: number): PointerEventInit {
+  return {
+    bubbles: true,
+    cancelable: true,
+    composed: true,
+    view: window,
+    button: 0,
+    buttons,
+    clientX: point.x,
+    clientY: point.y,
+    pointerId: 1,
+    pointerType: 'mouse',
+    isPrimary: true,
+  }
+}
+
+function dispatchPointerMouse(
+  element: Element,
+  phase: PointerPhase,
+  point: DragPoint,
+  buttons: number,
+): void {
+  const init = dragPointerInit(point, buttons)
+  element.dispatchEvent(new PointerEvent(`pointer${phase}`, init))
+  element.dispatchEvent(new MouseEvent(`mouse${phase}`, init))
+}
+
+function dispatchPointerCleanup(element: Element, point: DragPoint): void {
+  const init = dragPointerInit(point, 0)
+  element.dispatchEvent(new PointerEvent('pointercancel', init))
+  element.dispatchEvent(new MouseEvent('mouseup', init))
+}
+
+/** 真实指针移动会命中坐标下最上层的元素；只发给源元素会让 event.target 永远停在源上 */
+function dragHitTest(point: DragPoint, fallback: Element): Element {
+  try {
+    return document.elementFromPoint(point.x, point.y) ?? fallback
+  } catch {
+    return fallback
+  }
+}
+
+function dispatchDragHover(previous: Element | null, next: Element, point: DragPoint): void {
+  if (previous === next) return
+  const init = dragPointerInit(point, 0)
+  if (previous) {
+    previous.dispatchEvent(new PointerEvent('pointerout', init))
+    previous.dispatchEvent(new PointerEvent('pointerleave', init))
+    previous.dispatchEvent(new MouseEvent('mouseout', init))
+    previous.dispatchEvent(new MouseEvent('mouseleave', init))
+  }
+  next.dispatchEvent(new PointerEvent('pointerover', init))
+  next.dispatchEvent(new PointerEvent('pointerenter', init))
+  next.dispatchEvent(new MouseEvent('mouseover', init))
+  next.dispatchEvent(new MouseEvent('mouseenter', init))
+}
+
+async function performPointerDrag(
+  source: Element,
+  target: Element,
+  sourceRef: string,
+  targetRef: string,
+  start: DragPoint,
+): Promise<DragPoint> {
+  let active = true
+  let lastPoint = start
+  let hovered: Element | null = null
+  try {
+    dispatchDragHover(null, source, start)
+    hovered = source
+    dispatchPointerMouse(source, 'down', start, 1)
+    assertDragConnected(source, target, sourceRef, targetRef)
+
+    scrollIntoView(target)
+    const end = visibleDragCenter(target, '拖动目标')
+    for (let step = 1; step <= DRAG_STEPS; step += 1) {
+      assertDragConnected(source, target, sourceRef, targetRef)
+      lastPoint = interpolateDragPoint(start, end, step)
+      const hit = dragHitTest(lastPoint, source)
+      dispatchDragHover(hovered, hit, lastPoint)
+      hovered = hit
+      dispatchPointerMouse(hit, 'move', lastPoint, 1)
+      await sleep(DRAG_STEP_INTERVAL_MS)
+    }
+
+    assertDragConnected(source, target, sourceRef, targetRef)
+    const upTarget = dragHitTest(end, target)
+    dispatchDragHover(hovered, upTarget, end)
+    dispatchPointerMouse(upTarget, 'up', end, 0)
+    active = false
+    return end
+  } catch (error) {
+    if (active && source.isConnected) {
+      try {
+        dispatchPointerCleanup(source, lastPoint)
+      } catch {
+        // 保留原始拖动错误，清理事件失败不能覆盖它
+      }
+    }
+    throw error
+  }
+}
+
+function dispatchHtml5DragEvent(
+  element: Element,
+  type: string,
+  point: DragPoint,
+  dataTransfer: DataTransfer,
+): boolean {
+  return element.dispatchEvent(
+    new DragEvent(type, {
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+      view: window,
+      button: 0,
+      buttons: type === 'drop' || type === 'dragend' ? 0 : 1,
+      clientX: point.x,
+      clientY: point.y,
+      dataTransfer,
+    }),
+  )
+}
+
+function createDragDataTransfer(source: Element): DataTransfer {
+  try {
+    const dataTransfer = new DataTransfer()
+    dataTransfer.effectAllowed = 'all'
+    const text = elementName(source)
+    if (text) dataTransfer.setData('text/plain', text)
+    if (source instanceof HTMLAnchorElement && source.href) {
+      dataTransfer.setData('text/uri-list', source.href)
+    }
+    return dataTransfer
+  } catch {
+    throw new PageToolError('execution_failed', '当前页面无法创建 HTML5 DataTransfer，未执行拖动')
+  }
+}
+
+async function performHtml5Drag(
+  source: Element,
+  target: Element,
+  sourceRef: string,
+  targetRef: string,
+  start: DragPoint,
+): Promise<DragPoint> {
+  const eventSource = source.closest('[draggable="true"]') ?? source
+  const dataTransfer = createDragDataTransfer(eventSource)
+  let lastPoint = start
+
+  try {
+    if (!dispatchHtml5DragEvent(eventSource, 'dragstart', start, dataTransfer)) {
+      throw new PageToolError('execution_failed', '页面取消了 dragstart，未执行放置')
+    }
+    assertDragConnected(source, target, sourceRef, targetRef)
+
+    scrollIntoView(target)
+    const end = visibleDragCenter(target, '拖动目标')
+    for (let step = 1; step <= DRAG_STEPS; step += 1) {
+      assertDragConnected(source, target, sourceRef, targetRef)
+      lastPoint = interpolateDragPoint(start, end, step)
+      dispatchHtml5DragEvent(eventSource, 'drag', lastPoint, dataTransfer)
+      if (step === DRAG_STEPS) {
+        dispatchHtml5DragEvent(target, 'dragenter', end, dataTransfer)
+        dispatchHtml5DragEvent(target, 'dragover', end, dataTransfer)
+      }
+      await sleep(DRAG_STEP_INTERVAL_MS)
+    }
+
+    assertDragConnected(source, target, sourceRef, targetRef)
+    dispatchHtml5DragEvent(target, 'drop', end, dataTransfer)
+    return end
+  } finally {
+    try {
+      dispatchHtml5DragEvent(eventSource, 'dragend', lastPoint, dataTransfer)
+    } catch {
+      // 页面导航或节点移除不能阻止原始结果/错误返回
+    }
+  }
+}
+
+async function dragElement(args: Record<string, unknown>): Promise<DragResult> {
+  const sourceRef = readString(args, 'sourceRef')
+  const targetRef = readString(args, 'targetRef')
+  const requestedMode = readString(args, 'mode') ?? 'auto'
+  if (!sourceRef || !targetRef) {
+    throw new PageToolError('invalid_args', '缺少参数 sourceRef 或 targetRef')
+  }
+  if (requestedMode !== 'auto' && requestedMode !== 'pointer' && requestedMode !== 'html5') {
+    throw new PageToolError('invalid_args', `不支持的拖动模式：${requestedMode}`)
+  }
+
+  const source = resolveElement(sourceRef)
+  const target = resolveElement(targetRef)
+  if (source === target) throw new PageToolError('invalid_args', '拖动源和目标不能是同一个元素')
+  if (!isVisible(source)) throw new PageToolError('invalid_args', `拖动源 ${sourceRef} 当前不可见`)
+  if (!isVisible(target)) throw new PageToolError('invalid_args', `拖动目标 ${targetRef} 当前不可见`)
+  if (isDisabled(source)) throw new PageToolError('invalid_args', `拖动源 ${sourceRef} 处于禁用状态`)
+
+  const sourceTag = source.tagName.toLowerCase()
+  const sourceName = elementName(source)
+  const targetTag = target.tagName.toLowerCase()
+  const targetName = elementName(target)
+  const before = { source: readDragElementState(source), target: readDragElementState(target) }
+  const mode: DragMode =
+    requestedMode === 'auto'
+      ? source.closest('[draggable="true"]')
+        ? 'html5'
+        : 'pointer'
+      : requestedMode
+
+  scrollIntoView(source)
+  const start = visibleDragCenter(source, '拖动源')
+  const end =
+    mode === 'html5'
+      ? await performHtml5Drag(source, target, sourceRef, targetRef, start)
+      : await performPointerDrag(source, target, sourceRef, targetRef, start)
+
+  await sleep(DRAG_SETTLE_MS)
+  const after = { source: readDragElementState(source), target: readDragElementState(target) }
+  const changes: DragChange[] = []
+  collectDragChanges('source', before.source, after.source, changes)
+  collectDragChanges('target', before.target, after.target, changes)
+
+  return {
+    sourceRef,
+    targetRef,
+    mode,
+    sourceTag,
+    sourceName,
+    targetTag,
+    targetName,
+    start,
+    end,
+    before,
+    after,
+    changes,
     url: location.href,
     title: document.title,
   }
@@ -1484,6 +2009,9 @@ const handlers: Record<string, ActionHandler> = {
   [MESSAGE_TYPES.FIND_ELEMENTS]: (args) => findElements(args),
   [MESSAGE_TYPES.LIST_PAGE_MEDIA]: (args) => listPageMedia(args),
   [MESSAGE_TYPES.CLICK_ELEMENT]: (args) => clickElement(args),
+  [MESSAGE_TYPES.CLICK_ELEMENT_AT]: (args) => clickElementAt(args),
+  [MESSAGE_TYPES.HOVER_ELEMENT]: (args) => hoverElement(args),
+  [MESSAGE_TYPES.DRAG_ELEMENT]: (args) => dragElement(args),
   [MESSAGE_TYPES.FILL_INPUT]: (args) => fillInput(args),
   [MESSAGE_TYPES.SELECT_OPTION]: (args) => selectOption(args),
   [MESSAGE_TYPES.SET_ELEMENT_TEXT]: (args) => setElementText(args),
@@ -1511,7 +2039,7 @@ const globalScope = globalThis as GlobalWithInstallFlag
 
 // 同一文档内可能因重试或扩展更新被重复注入：
 // 版本号变化时移除旧监听器再注册新的，页面无需刷新即可获得新能力
-const CONTENT_SCRIPT_VERSION = 2
+const CONTENT_SCRIPT_VERSION = 3
 if (globalScope.__webChatHelperContentVersion !== CONTENT_SCRIPT_VERSION) {
   globalScope.__webChatHelperContentVersion = CONTENT_SCRIPT_VERSION
   if (globalScope.__webChatHelperContentListener) {
