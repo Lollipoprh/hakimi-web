@@ -9,6 +9,7 @@ import type {
   BrowserToolResponse,
   BrowserToolTransport,
   ClickResult,
+  ClickAtResult,
   CloseTabResult,
   DragResult,
   FillResult,
@@ -162,6 +163,44 @@ export function createBrowserTools(transport: BrowserToolTransport): AgentTool[]
           response,
           (data) => `已点击 ${data.tag}「${data.name || data.ref}」，当前地址：${data.url}`,
         )
+      },
+    },
+    {
+      name: 'click_element_at',
+      description:
+        'Click a point inside an element by its ref plus x/y offsets from the element top-left corner (CSS pixels). ' +
+        'Use this for image-click captchas, canvas widgets, or any element where the click position matters. ' +
+        'The element is re-located, scrolled into view and hit-tested with document.elementFromPoint before the events fire; ' +
+        'the reported hit element may differ from the target when a child sits under the cursor. ' +
+        'Coordinates are clamped to the element bounds. Use verify_action afterwards to confirm the expected page change.',
+      parameters: {
+        type: 'object',
+        properties: {
+          ref: { type: 'string', description: 'Element ref, e.g. ref-12' },
+          x: {
+            type: 'integer',
+            minimum: 0,
+            description: 'Horizontal offset from the element left edge, in CSS pixels',
+          },
+          y: {
+            type: 'integer',
+            minimum: 0,
+            description: 'Vertical offset from the element top edge, in CSS pixels',
+          },
+        },
+        required: ['ref', 'x', 'y'],
+        additionalProperties: false,
+      },
+      requiresConfirmation: true,
+      async execute(args): Promise<ToolResult> {
+        const response = await send<ClickAtResult>('click_element_at', args)
+        return toResult(response, (data) => {
+          const hit =
+            data.hitTag === data.tag && (data.hitName === data.name || !data.hitName)
+              ? '命中目标元素'
+              : `命中 ${data.hitTag}「${data.hitName || data.hitTag}」`
+          return `已在 ${data.tag}「${data.name || data.ref}」的 (${data.offsetX}, ${data.offsetY}) 处点击，${hit}，当前地址：${data.url}`
+        })
       },
     },
     {

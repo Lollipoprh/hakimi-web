@@ -9,6 +9,7 @@ export type BrowserAction =
   | 'find_elements'
   | 'list_page_media'
   | 'click_element'
+  | 'click_element_at'
   | 'drag_element'
   | 'fill_input'
   | 'scroll_page'
@@ -114,6 +115,22 @@ export interface ClickResult {
   ref: string
   tag: string
   name: string
+  url: string
+  title: string
+}
+
+/** 按元素内相对坐标点击的结果 */
+export interface ClickAtResult {
+  ref: string
+  tag: string
+  name: string
+  /** 请求点击的相对坐标（相对于元素左上角，CSS px） */
+  offsetX: number
+  offsetY: number
+  /** 实际命中的元素标签（可能是目标元素或其后代） */
+  hitTag: string
+  /** 实际命中的元素可访问名称 */
+  hitName: string
   url: string
   title: string
 }
