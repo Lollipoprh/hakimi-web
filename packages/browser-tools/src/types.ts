@@ -10,6 +10,7 @@ export type BrowserAction =
   | 'list_page_media'
   | 'click_element'
   | 'click_element_at'
+  | 'hover_element'
   | 'drag_element'
   | 'fill_input'
   | 'scroll_page'
@@ -127,6 +128,19 @@ export interface ClickAtResult {
   /** 请求点击的相对坐标（相对于元素左上角，CSS px） */
   offsetX: number
   offsetY: number
+  /** 实际命中的元素标签（可能是目标元素或其后代） */
+  hitTag: string
+  /** 实际命中的元素可访问名称 */
+  hitName: string
+  url: string
+  title: string
+}
+
+/** 悬浮元素的结果 */
+export interface HoverResult {
+  ref: string
+  tag: string
+  name: string
   /** 实际命中的元素标签（可能是目标元素或其后代） */
   hitTag: string
   /** 实际命中的元素可访问名称 */

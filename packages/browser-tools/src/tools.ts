@@ -10,6 +10,7 @@ import type {
   BrowserToolTransport,
   ClickResult,
   ClickAtResult,
+  HoverResult,
   CloseTabResult,
   DragResult,
   FillResult,
@@ -200,6 +201,45 @@ export function createBrowserTools(transport: BrowserToolTransport): AgentTool[]
               ? '命中目标元素'
               : `命中 ${data.hitTag}「${data.hitName || data.hitTag}」`
           return `已在 ${data.tag}「${data.name || data.ref}」的 (${data.offsetX}, ${data.offsetY}) 处点击，${hit}，当前地址：${data.url}`
+        })
+      },
+    },
+    {
+      name: 'hover_element',
+      description:
+        'Move the cursor over an element by ref (and optional x/y offsets from the element top-left, defaulting to its center) to trigger hover logic. ' +
+        'Dispatches pointerover/pointerenter/mouseover/mouseenter/mousemove on the element hit-tested at that point. ' +
+        'No leave event is sent, so JS hover state stays active until you hover another element or the page clears it. ' +
+        'Important: synthetic events do NOT activate the CSS :hover pseudo-class — only real pointer input does. ' +
+        'This tool only fires JS event listeners (e.g. dropdown menus, tooltips driven by mouseover handlers). ' +
+        'For CSS-driven hover visuals, use set_element_style to apply the hover styles manually.',
+      parameters: {
+        type: 'object',
+        properties: {
+          ref: { type: 'string', description: 'Element ref, e.g. ref-12' },
+          x: {
+            type: 'integer',
+            minimum: 0,
+            description: 'Horizontal offset from the element left edge (CSS px); defaults to center',
+          },
+          y: {
+            type: 'integer',
+            minimum: 0,
+            description: 'Vertical offset from the element top edge (CSS px); defaults to center',
+          },
+        },
+        required: ['ref'],
+        additionalProperties: false,
+      },
+      requiresConfirmation: true,
+      async execute(args): Promise<ToolResult> {
+        const response = await send<HoverResult>('hover_element', args)
+        return toResult(response, (data) => {
+          const hit =
+            data.hitTag === data.tag && (data.hitName === data.name || !data.hitName)
+              ? '命中目标元素'
+              : `命中 ${data.hitTag}「${data.hitName || data.hitTag}」`
+          return `已悬浮 ${data.tag}「${data.name || data.ref}」，${hit}，当前地址：${data.url}。注意：合成事件不会激活 CSS :hover，仅触发 JS 监听器`
         })
       },
     },

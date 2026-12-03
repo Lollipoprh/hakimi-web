@@ -11,6 +11,7 @@ import type { ToolErrorCode } from 'agent-core'
 import type {
   ClickAtResult,
   ClickResult,
+  HoverResult,
   DragBounds,
   DragChange,
   DragElementState,
@@ -555,6 +556,48 @@ function dispatchClickAt(element: Element, client: DragPoint, offset: DragPoint)
   fireMouse('mouseleave')
 }
 
+/** 派发进入悬浮态的事件序列（over/enter/mousemove），不派发 leave */
+function dispatchHover(element: Element, client: DragPoint, offset: DragPoint): void {
+  const base: MouseEventInit = {
+    bubbles: true,
+    cancelable: true,
+    composed: true,
+    view: window,
+    button: 0,
+    clientX: client.x,
+    clientY: client.y,
+  }
+  const pointerInit: PointerEventInit = {
+    ...base,
+    pointerId: 1,
+    pointerType: 'mouse',
+    isPrimary: true,
+  }
+
+  const injectOffset = (event: MouseEvent): void => {
+    Object.defineProperty(event, 'offsetX', { value: offset.x, configurable: true })
+    Object.defineProperty(event, 'offsetY', { value: offset.y, configurable: true })
+  }
+
+  const fireMouse = (type: string): void => {
+    const event = new MouseEvent(type, base)
+    injectOffset(event)
+    element.dispatchEvent(event)
+  }
+  const firePointer = (type: string): void => {
+    const event = new PointerEvent(type, pointerInit)
+    injectOffset(event)
+    element.dispatchEvent(event)
+  }
+
+  firePointer('pointerover')
+  firePointer('pointerenter')
+  fireMouse('mouseover')
+  fireMouse('mouseenter')
+  firePointer('pointermove')
+  fireMouse('mousemove')
+}
+
 function clickElement(args: Record<string, unknown>): ClickResult {
   const ref = readString(args, 'ref')
   if (!ref) throw new PageToolError('invalid_args', '缺少参数 ref')
@@ -629,6 +672,49 @@ function clickElementAt(args: Record<string, unknown>): ClickAtResult {
     name: elementName(element),
     offsetX: Math.round(offsetX),
     offsetY: Math.round(offsetY),
+    hitTag: hit.tagName.toLowerCase(),
+    hitName: elementName(hit),
+    url: location.href,
+    title: document.title,
+  }
+}
+
+function hoverElement(args: Record<string, unknown>): HoverResult {
+  const ref = readString(args, 'ref')
+  if (!ref) throw new PageToolError('invalid_args', '缺少参数 ref')
+
+  const element = resolveElement(ref)
+  if (!isVisible(element)) {
+    throw new PageToolError('execution_failed', `元素 ${ref} 当前不可见，可能已折叠或移除`)
+  }
+
+  scrollIntoView(element)
+
+  const rect = element.getBoundingClientRect()
+  if (rect.width <= 0 || rect.height <= 0) {
+    throw new PageToolError('execution_failed', `元素 ${ref} 尺寸为 0，无法悬浮`)
+  }
+
+  // 坐标默认为元素中心，超出边界时 clamp
+  const rawX = typeof args.x === 'number' && Number.isFinite(args.x) ? args.x : rect.width / 2
+  const rawY = typeof args.y === 'number' && Number.isFinite(args.y) ? args.y : rect.height / 2
+  const offsetX = Math.min(Math.max(rawX, 0), rect.width - 1)
+  const offsetY = Math.min(Math.max(rawY, 0), rect.height - 1)
+  const clientX = rect.left + offsetX
+  const clientY = rect.top + offsetY
+
+  // 命中测试：坐标下实际被悬浮的元素可能是目标元素或其后代
+  const hit = document.elementFromPoint(clientX, clientY) ?? element
+  const hitRect = hit.getBoundingClientRect()
+  const hitOffsetX = clientX - hitRect.left
+  const hitOffsetY = clientY - hitRect.top
+
+  dispatchHover(hit, { x: clientX, y: clientY }, { x: hitOffsetX, y: hitOffsetY })
+
+  return {
+    ref,
+    tag: element.tagName.toLowerCase(),
+    name: elementName(element),
     hitTag: hit.tagName.toLowerCase(),
     hitName: elementName(hit),
     url: location.href,
@@ -1924,6 +2010,7 @@ const handlers: Record<string, ActionHandler> = {
   [MESSAGE_TYPES.LIST_PAGE_MEDIA]: (args) => listPageMedia(args),
   [MESSAGE_TYPES.CLICK_ELEMENT]: (args) => clickElement(args),
   [MESSAGE_TYPES.CLICK_ELEMENT_AT]: (args) => clickElementAt(args),
+  [MESSAGE_TYPES.HOVER_ELEMENT]: (args) => hoverElement(args),
   [MESSAGE_TYPES.DRAG_ELEMENT]: (args) => dragElement(args),
   [MESSAGE_TYPES.FILL_INPUT]: (args) => fillInput(args),
   [MESSAGE_TYPES.SELECT_OPTION]: (args) => selectOption(args),
