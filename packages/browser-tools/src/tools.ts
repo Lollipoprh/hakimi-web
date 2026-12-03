@@ -10,6 +10,7 @@ import type {
   BrowserToolTransport,
   ClickResult,
   CloseTabResult,
+  DragResult,
   FillResult,
   FillStrategy,
   FindElementsResult,
@@ -58,7 +59,7 @@ export function createBrowserTools(transport: BrowserToolTransport): AgentTool[]
     {
       name: 'get_page_snapshot',
       description:
-        'Read the current page: title, URL, visible main text (truncated) and a limited list of interactive elements. Each element has a ref that click_element and fill_input require. Call this first, and again after the page has changed.',
+        'Read the current page: title, URL, visible main text (truncated) and a limited list of interactive elements. Each element has a ref that click_element, drag_element and fill_input require. Call this first, and again after the page has changed.',
       parameters: EMPTY_PARAMS,
       readOnly: true,
       async execute(): Promise<ToolResult> {
@@ -164,6 +165,39 @@ export function createBrowserTools(transport: BrowserToolTransport): AgentTool[]
       },
     },
     {
+      name: 'drag_element',
+      description:
+        'Drag sourceRef to targetRef using pointer/mouse events or HTML5 drag/drop. Get both refs from the latest get_page_snapshot or find_elements result. mode=auto uses HTML5 for a draggable source or ancestor and pointer events otherwise; pointer or html5 forces one path. Events are synthetic and isTrusted=false, so sites requiring trusted input are unsupported. The result reports dispatched events and before/after evidence, not task success; always use verify_action afterwards with task-specific expectations.',
+      parameters: {
+        type: 'object',
+        properties: {
+          sourceRef: {
+            type: 'string',
+            minLength: 1,
+            description: 'Ref of the element or drag handle to drag',
+          },
+          targetRef: {
+            type: 'string',
+            minLength: 1,
+            description: 'Ref of the drop target or destination element',
+          },
+          mode: {
+            type: 'string',
+            enum: ['auto', 'pointer', 'html5'],
+            default: 'auto',
+            description: 'Drag event path (default auto); no automatic fallback is attempted',
+          },
+        },
+        required: ['sourceRef', 'targetRef'],
+        additionalProperties: false,
+      },
+      requiresConfirmation: true,
+      async execute(args): Promise<ToolResult> {
+        const response = await send<DragResult>('drag_element', args)
+        return toResult(response, describeDragResult)
+      },
+    },
+    {
       name: 'fill_input',
       description:
         'Type text into an input, textarea, select or contenteditable element by ref. Writes go through the browser editing pipeline first, then fall back to value setters for framework-controlled fields. Every write is verified by reading the field back: if the page rejects, reformats or reverts the input, the call fails with the reason instead of reporting success. Password and sensitive fields are refused. Set submit=true to submit the surrounding form, or press Enter when the element has no form. For custom rich-text editors, click_element first to focus them, then fill.',
@@ -234,7 +268,7 @@ export function createBrowserTools(transport: BrowserToolTransport): AgentTool[]
     {
       name: 'verify_action',
       description:
-        'Wait until the page satisfies the given expectations (visible text, CSS selector and/or URL fragment), then return evidence. Use it after click/fill/submit. A failed verification returns an error instead of pretending the action succeeded.',
+        'Wait until the page satisfies the given expectations (visible text, CSS selector and/or URL fragment), then return evidence. Use it after click/drag/fill/submit. A failed verification returns an error instead of pretending the action succeeded.',
       parameters: {
         type: 'object',
         properties: {
@@ -551,6 +585,14 @@ const FILL_STRATEGY_LABELS: Record<FillStrategy, string> = {
   'native-value-setter': '原生赋值 + 事件',
   'instance-value-setter': '组件赋值 + 事件',
   'select-value': '下拉赋值',
+}
+
+function describeDragResult(data: DragResult): string {
+  const action = `已按 ${data.mode} 模式向 ${data.sourceTag}「${data.sourceName || data.sourceRef}」到 ${data.targetTag}「${data.targetName || data.targetRef}」派发拖动事件`
+  const evidence = data.changes.length
+    ? `观察到直接变化：${data.changes.join('、')}`
+    : '未观察到源/目标的直接位置或结构变化'
+  return `${action}；${evidence}。这不等于任务成功，请使用 verify_action 验证任务预期`
 }
 
 function describeFillResult(data: FillResult): string {

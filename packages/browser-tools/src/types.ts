@@ -9,6 +9,7 @@ export type BrowserAction =
   | 'find_elements'
   | 'list_page_media'
   | 'click_element'
+  | 'drag_element'
   | 'fill_input'
   | 'scroll_page'
   | 'wait_for_element'
@@ -113,6 +114,56 @@ export interface ClickResult {
   ref: string
   tag: string
   name: string
+  url: string
+  title: string
+}
+
+export type DragMode = 'pointer' | 'html5'
+
+export interface DragPoint {
+  x: number
+  y: number
+}
+
+export interface DragBounds extends DragPoint {
+  width: number
+  height: number
+}
+
+export interface DragElementState {
+  connected: boolean
+  /** 文档坐标；节点断开后省略几何与结构字段 */
+  bounds?: DragBounds
+  parentRef?: string
+  siblingIndex?: number
+  childElementCount?: number
+}
+
+export type DragChange =
+  | 'source.connected'
+  | 'source.bounds'
+  | 'source.parent'
+  | 'source.order'
+  | 'target.connected'
+  | 'target.bounds'
+  | 'target.parent'
+  | 'target.order'
+  | 'target.children'
+
+export interface DragResult {
+  sourceRef: string
+  targetRef: string
+  mode: DragMode
+  sourceTag: string
+  sourceName: string
+  targetTag: string
+  targetName: string
+  /** 视口 CSS 坐标 */
+  start: DragPoint
+  end: DragPoint
+  before: { source: DragElementState; target: DragElementState }
+  after: { source: DragElementState; target: DragElementState }
+  changes: DragChange[]
   url: string
   title: string
 }

@@ -4,9 +4,9 @@
 
 | Module | Files | Lines | Workspace dependencies |
 | --- | ---: | ---: | --- |
-| apps/chrome-extension | 93 | 25885 | `agent-core`, `browser-tools`, `llm-client` |
+| apps/chrome-extension | 93 | 26217 | `agent-core`, `browser-tools`, `llm-client` |
 | packages/agent-core | 6 | 1156 | `llm-client` |
-| packages/browser-tools | 3 | 856 | `agent-core` |
+| packages/browser-tools | 3 | 949 | `agent-core` |
 | packages/llm-client | 8 | 1400 | - |
 | packages/office-parser | 10 | 1994 | - |
 | packages/office-writer | 10 | 1576 | - |
@@ -21,7 +21,7 @@
 | Path | Lines |
 | --- | ---: |
 | apps/chrome-extension/src/sidepanel/App.tsx | 4199 |
-| apps/chrome-extension/src/content/index.ts | 1557 |
+| apps/chrome-extension/src/content/index.ts | 1887 |
 | apps/chrome-extension/src/options/App.tsx | 1284 |
 | apps/chrome-extension/src/background/index.ts | 1095 |
 | apps/chrome-extension/src/shared/i18n.ts | 957 |
