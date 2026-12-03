@@ -23,6 +23,30 @@ export interface ChangelogEntry {
 /** 新版本在前 */
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
   {
+    version: '1.0.5',
+    date: '2026-12-03',
+    sections: {
+      zh: [
+        {
+          title: '页面交互工具',
+          items: [
+            '新增「按坐标点击」工具：可在元素内指定像素位置点击，适用于图片点选验证码、画布组件等需要精确点击位置的场景。',
+            '新增「悬浮元素」工具：可触发元素的悬浮逻辑（如下拉菜单、悬浮提示）。注意：合成事件不会激活 CSS :hover 伪类，仅触发 JavaScript 事件监听器。',
+          ],
+        },
+      ],
+      en: [
+        {
+          title: 'Page interaction tools',
+          items: [
+            'New “click at coordinates” tool: click at a specific pixel position inside an element, useful for image-click captchas, canvas widgets, and any case where the click position matters.',
+            'New “hover element” tool: trigger an element’s hover logic (e.g. dropdown menus, tooltips). Note: synthetic events do not activate the CSS :hover pseudo-class — they only fire JavaScript event listeners.',
+          ],
+        },
+      ],
+    },
+  },
+  {
     version: '1.0.4',
     date: '2026-12-02',
     sections: {
